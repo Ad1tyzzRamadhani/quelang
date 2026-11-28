@@ -208,7 +208,7 @@ private:
                 break;
             }
         }
-        if (isPtrOrRef) {
+        if (isPtrOrRef && !resolvedBase.empty()) {
             pointer_struct_vars_[varName] = resolvedBase;
         }
 
@@ -755,6 +755,10 @@ private:
     bool consumeTryAndInjectSlot(Expr* expr, const std::string& slotName) {
         if (!expr) return false;
 
+        if (expr->kind == Expr::Kind::Group && expr->group.expr) {
+            return consumeTryAndInjectSlot(expr->group.expr.get(), slotName);
+        }
+
         if (expr->kind == Expr::Kind::Try) {
             if (!expr->try_expr.expr) return false;
             auto inner = std::move(expr->try_expr.expr);
@@ -834,6 +838,9 @@ private:
                 }
                 break;
             }
+            case Expr::Kind::Group:
+                injectErrSlotInExpr(expr->group.expr.get(), slotName);
+                break;
             case Expr::Kind::Unary:
             case Expr::Kind::Move:
                 injectErrSlotInExpr(expr->unary.expr.get(), slotName);
@@ -1961,6 +1968,11 @@ private:
                         lowerStmt(stmt->do_stmt.catch_body.get());
                         desugaredBlock->block.stmts.push_back(std::move(stmt->do_stmt.catch_body));
                     }
+
+                    auto jumpAfterCatch = std::make_unique<Stmt>();
+                    jumpAfterCatch->kind = Stmt::Kind::Jump;
+                    jumpAfterCatch->jump_target = endLabel;
+                    desugaredBlock->block.stmts.push_back(std::move(jumpAfterCatch));
 
                     auto lblEnd = std::make_unique<Stmt>();
                     lblEnd->kind = Stmt::Kind::Label;
