@@ -1858,39 +1858,62 @@ void emitGlobalVar(VarDecl* varDecl) {
                 std::string res = freshTemp();
                 
                 switch (expr->unary.op) {
-                    case UnaryOp::Ref: {
-                        Expr* target = unwrapGroup(expr->unary.expr.get());
-                        if (target && target->kind == Expr::Kind::Unary && target->unary.op == UnaryOp::Deref) {
-                            return emitExpr(target->unary.expr.get());
-                        }
-                        if (expr->unary.expr && expr->unary.expr->kind == Expr::Kind::Postfix) {
-                            std::string ignoredType;
-                            return emitFieldAddr(expr->unary.expr.get(), ignoredType);
-                        }
-                        if (expr->unary.expr && expr->unary.expr->kind == Expr::Kind::Ident &&
-                            expr->unary.expr->ident) {
-                            if (expr->unary.expr->ident->is_absolute) {
-                                std::string globalName = flattenQualifiedName(expr->unary.expr->ident.get());
-                                std::string addrRes = freshTemp();
-                                out_ << "    " << addrRes << " = global addr @" << globalName << "\n";
-                                return addrRes;
-                            }
-                            if (!expr->unary.expr->ident->parts.empty()) {
-                                std::string varName = expr->unary.expr->ident->parts.back();
-                                std::string varReg, varType;
-                                if (lookupVar(varName, varReg, varType)) {
-                                    if (varType == "ptr") {
-                                        std::string ptrVal = freshTemp();
-                                        out_ << "    " << ptrVal << " = load ptr " << varReg << "\n";
-                                        return ptrVal;
-                                    }
-                                    return varReg;
-                                }
-                                return "%" + varName;
-                            }
-                        }
-                        return operandVal;
+                                case Expr::Kind::Unary: {
+                if (expr->unary.op == UnaryOp::Ref) {
+                    Expr* target = unwrapGroup(expr->unary.expr.get());
+                    if (!target) return "0";
+
+                    if (target->kind == Expr::Kind::Unary && target->unary.op == UnaryOp::Deref) {
+                        return emitExpr(target->unary.expr.get());
                     }
+                    if (target->kind == Expr::Kind::Postfix) {
+                        std::string ignoredType;
+                        return emitFieldAddr(target, ignoredType);
+                    }
+                    if (target->kind == Expr::Kind::Ident && target->ident) {
+                        if (target->ident->is_absolute) {
+                            std::string globalName = flattenQualifiedName(target->ident.get());
+                            std::string addrRes = freshTemp();
+                            out_ << "    " << addrRes << " = global addr @" << globalName << "\n";
+                            return addrRes;
+                        }
+                        if (!target->ident->parts.empty()) {
+                            std::string varName = target->ident->parts.back();
+                            std::string varReg, varType;
+                            if (lookupVar(varName, varReg, varType)) {
+                                // Kembalikan langsung register alloca/slot tanpa me-load isinya
+                                return varReg;
+                            }
+                            return "%" + varName;
+                        }
+                    }
+                    return emitExpr(target);
+                }
+
+                std::string operandVal = emitExpr(expr->unary.expr.get());
+                std::string res = freshTemp();
+
+                switch (expr->unary.op) {
+                    case UnaryOp::Deref: {
+                        std::string loadType = getPointeeType(expr->unary.expr.get());
+                        out_ << "    " << res << " = load " << loadType << " " << operandVal << "\n";
+                        return res;
+                    }
+                    case UnaryOp::Neg: {
+                        std::string operandType = getExprType(expr->unary.expr.get());
+                        out_ << "    " << res << " = sub " << operandType << " 0, " << operandVal << "\n";
+                        return res;
+                    }
+                    case UnaryOp::Not: {
+                        out_ << "    " << res << " = xor bool " << operandVal << ", true\n";
+                        return res;
+                    }
+                    default:
+                        break;
+                }
+                return operandVal;
+            }
+
 
                     case UnaryOp::Deref: {
                         std::string loadType = getPointeeType(expr->unary.expr.get());
@@ -1966,12 +1989,12 @@ void emitGlobalVar(VarDecl* varDecl) {
                     currentType = getExprType(unwrappedBase);
                 }
 
-                std::cerr << "[TRACE Postfix] unwrappedBase=" << (unwrappedBase ? static_cast<int>(unwrappedBase->kind) : -1)
+                /*std::cerr << "[TRACE Postfix] unwrappedBase=" << (unwrappedBase ? static_cast<int>(unwrappedBase->kind) : -1)
                           << " | baseName='" << baseName << "'"
                           << " | lookupFound=" << (!baseName.empty() && lookupVar(baseName, varReg, varType))
                           << " | varReg='" << varReg << "'"
                           << " | varType='" << varType << "'"
-                          << " | opsCount=" << expr->postfix.ops.size() << "\n";
+                          << " | opsCount=" << expr->postfix.ops.size() << "\n";*/
                 if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident && unwrappedBase->ident) {
                     std::cerr << "    ident parts: ";
                     for (const auto& p : unwrappedBase->ident->parts) {
