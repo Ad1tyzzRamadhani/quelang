@@ -1854,11 +1854,6 @@ void emitGlobalVar(VarDecl* varDecl) {
             }
 
             case Expr::Kind::Unary: {
-                std::string operandVal = emitExpr(expr->unary.expr.get());
-                std::string res = freshTemp();
-                
-                switch (expr->unary.op) {
-                                case Expr::Kind::Unary: {
                 if (expr->unary.op == UnaryOp::Ref) {
                     Expr* target = unwrapGroup(expr->unary.expr.get());
                     if (!target) return "0";
@@ -1908,31 +1903,6 @@ void emitGlobalVar(VarDecl* varDecl) {
                         out_ << "    " << res << " = xor bool " << operandVal << ", true\n";
                         return res;
                     }
-                    default:
-                        break;
-                }
-                return operandVal;
-            }
-
-
-                    case UnaryOp::Deref: {
-                        std::string loadType = getPointeeType(expr->unary.expr.get());
-                        out_ << "    " << res << " = load " << loadType << " " << operandVal << "\n";
-                        return res;  
-                    }
-
-                    case UnaryOp::Neg: {
-                        // DINAMIS: Menggunakan tipe operand aktual alih-alih hardcode i32
-                        std::string operandType = getExprType(expr->unary.expr.get());
-                        out_ << "    " << res << " = sub " << operandType << " 0, " << operandVal << "\n";
-                        return res;
-                    }
-
-                    case UnaryOp::Not: {
-                        out_ << "    " << res << " = xor bool " << operandVal << ", true\n";
-                        return res;
-                    }
-
                     default:
                         break;
                 }
