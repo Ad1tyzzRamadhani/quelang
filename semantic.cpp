@@ -1475,19 +1475,94 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
             Expr* inner = expr->try_expr.expr.get();
             TypeView result = analyzeExpr(inner);
 
-            // Pastikan ekspresi di dalam `try` adalah pemanggilan fungsi / method
-            // dan target panggilannya memiliki deklarasi `throws`.
             bool is_throwing_target = false;
             std::string target_name = "<expression>";
 
-            if (inner->kind == Expr::Kind::Postfix &&
-                !inner->postfix.ops.empty() &&
-                inner->postfix.ops.back().kind == Expr::PostfixOp::Kind::Call) {
+            if (inner->kind == Expr::Kind::Postfix && !inner->postfix.ops.empty()) {
+                // 1. Cari posisi operasi Call terakhir di dalam inner->postfix.ops
+                int call_pos = -1;
+                for (int i = static_cast<int>(inner->postfix.ops.size()) - 1; i >= 0; --i) {
+                    if (inner->postfix.ops[i].kind == Expr::PostfixOp::Kind::Call) {
+                        call_pos = i;
+                        break;
+                    }
+                }
 
-                // Kasus 1: pemanggilan langsung fungsi / method -> foo(...)
-                if (inner->postfix.base &&
-                    inner->postfix.base->kind == Expr::Kind::Ident &&
-                    inner->postfix.base->ident) {
+                if (call_pos > 0) {
+                    // Kasus A: Pemanggilan method pada objek atau pointer (obj.meth(...) / nr->meth(...))
+                    const auto& access_op = inner->postfix.ops[call_pos - 1];
+                    if (access_op.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                        access_op.kind == Expr::PostfixOp::Kind::Arrow ||
+                        access_op.kind == Expr::PostfixOp::Kind::SafeArrow) {
+                        target_name = access_op.name;
+
+                        // Evaluasi tipe receiver tepat sebelum access_op (tanpa memindahkan kepemilikan AST)
+                        TypeView owner_type = analyzeExpr(inner->postfix.base.get());
+
+                        for (int i = 0; i < call_pos - 1 && owner_type.valid; ++i) {
+                            const auto& op = inner->postfix.ops[i];
+                            if (op.kind == Expr::PostfixOp::Kind::Arrow ||
+                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
+                                if (!owner_type.modifiers.empty() &&
+                                    (owner_type.modifiers.back() == TypeModifier::Kind::Pointer ||
+                                     owner_type.modifiers.back() == TypeModifier::Kind::Reference)) {
+                                    owner_type.modifiers.pop_back();
+                                }
+                                MemberInfo m = findMember(owner_type, op.name);
+                                if (m.found && !m.is_function && m.type) {
+                                    owner_type = resolveTypeView(view(m.type), owner_type.base);
+                                    owner_type.array_size = m.array_size;
+                                    owner_type.is_array = !owner_type.array_size.empty();
+                                } else {
+                                    owner_type = invalid;
+                                }
+                            } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess) {
+                                MemberInfo m = findMember(owner_type, op.name);
+                                if (m.found && !m.is_function && m.type) {
+                                    owner_type = resolveTypeView(view(m.type), owner_type.base);
+                                    owner_type.array_size = m.array_size;
+                                    owner_type.is_array = !owner_type.array_size.empty();
+                                } else {
+                                    owner_type = invalid;
+                                }
+                            } else if (op.kind == Expr::PostfixOp::Kind::Index) {
+                                if (!owner_type.array_size.empty()) {
+                                    owner_type.array_size.erase(owner_type.array_size.begin());
+                                    if (owner_type.array_size.empty()) owner_type.is_array = false;
+                                } else if (owner_type.unsized_array || owner_type.is_array) {
+                                    owner_type.is_array = false;
+                                } else if (!owner_type.modifiers.empty() &&
+                                           (owner_type.modifiers.back() == TypeModifier::Kind::Pointer ||
+                                            owner_type.modifiers.back() == TypeModifier::Kind::Reference)) {
+                                    owner_type.modifiers.pop_back();
+                                } else {
+                                    owner_type = invalid;
+                                }
+                            }
+                        }
+
+                        if (owner_type.valid) {
+                            if (access_op.kind == Expr::PostfixOp::Kind::Arrow ||
+                                access_op.kind == Expr::PostfixOp::Kind::SafeArrow) {
+                                if (!owner_type.modifiers.empty() &&
+                                    (owner_type.modifiers.back() == TypeModifier::Kind::Pointer ||
+                                     owner_type.modifiers.back() == TypeModifier::Kind::Reference)) {
+                                    owner_type.modifiers.pop_back();
+                                }
+                            }
+
+                            MemberInfo m = findMember(owner_type, access_op.name);
+                            if (m.found && m.is_function && m.function) {
+                                is_throwing_target = m.function->is_throws ||
+                                                     (m.function->throws_type != nullptr);
+                            }
+                        }
+                    }
+                } else if (call_pos == 0 &&
+                           inner->postfix.base &&
+                           inner->postfix.base->kind == Expr::Kind::Ident &&
+                           inner->postfix.base->ident) {
+                    // Kasus B: Pemanggilan fungsi langsung (foo(...) atau Ns::foo(...))
                     target_name = qualifiedName(*inner->postfix.base->ident);
                     if (SemanticSymbol* sym = resolveSymbol(target_name)) {
                         if (sym->function_signature) {
@@ -1495,34 +1570,6 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                                                  (sym->function_signature->throws_type != nullptr);
                         } else {
                             is_throwing_target = sym->is_throws;
-                        }
-                    }
-                }
-                // Kasus 2: pemanggilan method pada objek / pointer -> obj.foo(...) atau ptr->foo(...)
-                else if (inner->postfix.base &&
-                         inner->postfix.base->kind == Expr::Kind::Postfix &&
-                         !inner->postfix.base->postfix.ops.empty()) {
-                    const auto& last_op = inner->postfix.base->postfix.ops.back();
-                    if (last_op.kind == Expr::PostfixOp::Kind::MemberAccess ||
-                        last_op.kind == Expr::PostfixOp::Kind::Arrow ||
-                        last_op.kind == Expr::PostfixOp::Kind::SafeArrow) {
-                        target_name = last_op.name;
-                        // Analisis base objeknya agar tipenya terbaca, lalu cek member fungsinya
-                        TypeView base_type = analyzeExpr(inner->postfix.base->postfix.base.get());
-                        if (base_type.valid) {
-                            if (last_op.kind == Expr::PostfixOp::Kind::Arrow ||
-                                last_op.kind == Expr::PostfixOp::Kind::SafeArrow) {
-                                if (!base_type.modifiers.empty() &&
-                                    (base_type.modifiers.back() == TypeModifier::Kind::Pointer ||
-                                     base_type.modifiers.back() == TypeModifier::Kind::Reference)) {
-                                    base_type.modifiers.pop_back();
-                                }
-                            }
-                            MemberInfo m = findMember(base_type, last_op.name);
-                            if (m.found && m.is_function && m.function) {
-                                is_throwing_target = m.function->is_throws ||
-                                                     (m.function->throws_type != nullptr);
-                            }
                         }
                     }
                 }
@@ -1535,6 +1582,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
 
             return result;
         }
+
 
         case Expr::Kind::Ident: {
             if (!expr->ident) return invalid;
