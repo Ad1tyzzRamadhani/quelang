@@ -1946,10 +1946,10 @@ private:
                         }
                     }
 
-                    auto jumpEnd = std::make_unique<Stmt>();
+                    /*auto jumpEnd = std::make_unique<Stmt>();
                     jumpEnd->kind = Stmt::Kind::Jump;
                     jumpEnd->jump_target = endLabel;
-                    desugaredBlock->block.stmts.push_back(std::move(jumpEnd));
+                    desugaredBlock->block.stmts.push_back(std::move(jumpEnd));*/
 
                     auto lblCatch = std::make_unique<Stmt>();
                     lblCatch->kind = Stmt::Kind::Label;
