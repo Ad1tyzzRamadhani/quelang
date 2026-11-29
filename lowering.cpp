@@ -155,6 +155,21 @@ private:
         return joined;
     }
 
+    bool endsWithReturnStmt(const Stmt* s) const {
+        if (!s) return false;
+        if (s->kind == Stmt::Kind::Return) return true;
+        if (s->kind == Stmt::Kind::Block) {
+            for (auto it = s->block.stmts.rbegin(); it != s->block.stmts.rend(); ++it) {
+                if (!*it) continue;
+                if ((*it)->kind == Stmt::Kind::Label) continue;
+                return endsWithReturnStmt(it->get());
+            }
+            return false;
+        }
+        return false;
+    }
+
+
     std::unique_ptr<Type> makeStructPointerType(const std::string& mangledStructName) const {
         auto t = std::make_unique<Type>();
         t->base = std::make_unique<QualifiedName>();
@@ -1946,10 +1961,20 @@ private:
                         }
                     }
 
-                    /*auto jumpEnd = std::make_unique<Stmt>();
-                    jumpEnd->kind = Stmt::Kind::Jump;
-                    jumpEnd->jump_target = endLabel;
-                    desugaredBlock->block.stmts.push_back(std::move(jumpEnd));*/
+                    bool bodyEndsWithRet = false;
+                    for (auto it = bodyList.rbegin(); it != bodyList.rend(); ++it) {
+                        if (!*it) continue;
+                        if ((*it)->kind == Stmt::Kind::Label) continue;
+                        bodyEndsWithRet = endsWithReturnStmt(it->get());
+                        break;
+                    }
+
+                    if (!bodyEndsWithRet) {
+                        auto jumpEnd = std::make_unique<Stmt>();
+                        jumpEnd->kind = Stmt::Kind::Jump;
+                        jumpEnd->jump_target = endLabel;
+                        desugaredBlock->block.stmts.push_back(std::move(jumpEnd));
+                    }
 
                     auto lblCatch = std::make_unique<Stmt>();
                     lblCatch->kind = Stmt::Kind::Label;
@@ -1964,15 +1989,19 @@ private:
                         desugaredBlock->block.stmts.push_back(std::move(errorVarStmt));
                     }
 
+                    bool catchEndsWithRet = false;
                     if (stmt->do_stmt.catch_body) {
                         lowerStmt(stmt->do_stmt.catch_body.get());
+                        catchEndsWithRet = endsWithReturnStmt(stmt->do_stmt.catch_body.get());
                         desugaredBlock->block.stmts.push_back(std::move(stmt->do_stmt.catch_body));
                     }
 
-                    auto jumpAfterCatch = std::make_unique<Stmt>();
-                    jumpAfterCatch->kind = Stmt::Kind::Jump;
-                    jumpAfterCatch->jump_target = endLabel;
-                    desugaredBlock->block.stmts.push_back(std::move(jumpAfterCatch));
+                    if (!catchEndsWithRet) {
+                        auto jumpAfterCatch = std::make_unique<Stmt>();
+                        jumpAfterCatch->kind = Stmt::Kind::Jump;
+                        jumpAfterCatch->jump_target = endLabel;
+                        desugaredBlock->block.stmts.push_back(std::move(jumpAfterCatch));
+                    }
 
                     auto lblEnd = std::make_unique<Stmt>();
                     lblEnd->kind = Stmt::Kind::Label;
