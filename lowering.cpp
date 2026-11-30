@@ -1589,6 +1589,7 @@ public:
                 }
             } else if (auto st = dynamic_cast<StructDef*>(node.get())) {
                 if (st->name && !st->name->parts.empty()) {
+                    collectStructTree(st, st->name->parts.back());
                     std::string stName = st->name->parts.back();
                     for (auto& mem : st->members) {
                         if (auto mfn = dynamic_cast<Function*>(mem.get())) {
