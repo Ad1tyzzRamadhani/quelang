@@ -236,11 +236,18 @@ private:
         if (it == struct_fields_.end()) return "";
         for (const auto& f : it->second) {
             if (f.name == fieldName) {
-                return resolveKnownStructName(f.mangledType);
+                std::string resolvedFieldType = resolveKnownStructName(f.mangledType);
+                if (!resolvedFieldType.empty()) return resolvedFieldType;
+                // Jika tipe field adalah "Ns_Outer_Inner" atau "Outer_Inner"
+                std::string nestedCandidate = sName + "_" + f.mangledType;
+                std::string resolvedNested = resolveKnownStructName(nestedCandidate);
+                if (!resolvedNested.empty()) return resolvedNested;
+                return f.mangledType;
             }
         }
         return "";
     }
+
 
     std::string inferExprStructType(const Expr* expr) const {
         if (!expr) return "";
