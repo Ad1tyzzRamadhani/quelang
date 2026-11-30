@@ -433,6 +433,32 @@ private:
         }
     }
 
+    void collectStructTree(StructDef* st, const std::string& mangledStructName) {
+        if (!st) return;
+        struct_fields_[mangledStructName]; // pastikan key terdaftar walau belum ada field
+
+        for (auto& mem : st->members) {
+            if (auto mfn = dynamic_cast<Function*>(mem.get())) {
+                if (mfn->name && !mfn->name->parts.empty()) {
+                    struct_methods_[mangledStructName].insert(mfn->name->parts.back());
+                }
+            } else if (auto nestedSt = dynamic_cast<StructDef*>(mem.get())) {
+                if (nestedSt->name && !nestedSt->name->parts.empty()) {
+                    std::string nestedMangled = mangledStructName + "_" + nestedSt->name->parts.back();
+                    if (nestedSt->ctor || nestedSt->default_ctor) {
+                        struct_has_ctor_[nestedMangled] = true;
+                    }
+                    collectStructTree(nestedSt, nestedMangled);
+                }
+            }
+        }
+        if (st->ctor || st->default_ctor) {
+            struct_has_ctor_[mangledStructName] = true;
+        }
+        collectStructFields(st, mangledStructName);
+    }
+
+
     void lowerArrowInPostfix(Expr* expr) {
         if (!expr || expr->kind != Expr::Kind::Postfix || !expr->postfix.base) return;
 
@@ -1452,6 +1478,17 @@ private:
                     if (mfn->body) resolveStmtNs(mfn->body.get());
                     local_scopes_.clear();
 
+                    outDecls.push_back(std::move(mem));
+                } else if (auto nestedSt = dynamic_cast<StructDef*>(mem.get())) {
+                    std::string nestedMangled = mangledStructName + "_" +
+                        ((nestedSt->name && !nestedSt->name->parts.empty())
+                             ? nestedSt->name->parts.back()
+                             : "NestedStruct");
+                    if (nestedSt->name) {
+                        nestedSt->name->parts = {nestedMangled};
+                        nestedSt->name->is_absolute = false;
+                    }
+                    flattenNodeWithNs(nestedSt, outDecls);
                     outDecls.push_back(std::move(mem));
                 } else {
                     remainingMembers.push_back(std::move(mem));
