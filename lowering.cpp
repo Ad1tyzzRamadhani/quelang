@@ -864,24 +864,31 @@ private:
             case Expr::Kind::Postfix: {
                 injectErrSlotInExpr(expr->postfix.base.get(), slotName);
 
-                bool isThrowingCall = false;
-                if (expr->postfix.base &&
-                    expr->postfix.base->kind == Expr::Kind::Ident &&
-                    expr->postfix.base->ident &&
-                    !expr->postfix.base->ident->parts.empty()) {
-                    isThrowingCall = throwing_functions.count(expr->postfix.base->ident->parts.back()) > 0;
-                }
-
-                for (auto& op : expr->postfix.ops) {
+                for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
+                    auto& op = expr->postfix.ops[i];
                     for (auto& arg : op.args) {
                         injectErrSlotInExpr(arg.get(), slotName);
                     }
                     if (op.index) {
                         injectErrSlotInExpr(op.index.get(), slotName);
                     }
-                    if (op.kind == Expr::PostfixOp::Kind::Call && isThrowingCall) {
-                        op.args.push_back(makeRefExpr(slotName));
-                        isThrowingCall = false;
+                    if (op.kind == Expr::PostfixOp::Kind::Call) {
+                        bool isThrowingCall = false;
+                        if (i == 0 &&
+                            expr->postfix.base &&
+                            expr->postfix.base->kind == Expr::Kind::Ident &&
+                            expr->postfix.base->ident &&
+                            !expr->postfix.base->ident->parts.empty()) {
+                            isThrowingCall = throwing_functions.count(expr->postfix.base->ident->parts.back()) > 0;
+                        } else if (i > 0) {
+                            const auto& prev = expr->postfix.ops[i - 1];
+                            if (!prev.name.empty()) {
+                                isThrowingCall = throwing_functions.count(prev.name) > 0;
+                            }
+                        }
+                        if (isThrowingCall) {
+                            op.args.push_back(makeRefExpr(slotName));
+                        }
                     }
                 }
                 break;
