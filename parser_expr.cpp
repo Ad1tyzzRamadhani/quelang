@@ -188,6 +188,44 @@ std::unique_ptr<Expr> ParseState::parsePrimary() {
         return expr;
     }
 
+    // ------------------------
+    // SIZEOF(Type) atau SIZEOF(expr)
+    // ------------------------
+    if ((tok.type == TokenType::IDENT && tok.value == "sizeof") /* || tok.type == TokenType::KW_SIZEOF */) {
+        const Token& szTok = advance();
+        consume(TokenType::LPAREN, "expected '(' after 'sizeof'");
+
+        auto expr = std::make_unique<Expr>();
+        expr->file = szTok.file;
+        expr->line_start = szTok.line;
+        expr->column_start = szTok.column;
+        expr->kind = Expr::Kind::Intrinsic;
+        expr->intrinsic.name = "sizeof";
+
+        // Cek apakah isi di dalam (...) adalah Type yang langsung ditutup ')'
+        size_t save = pos;
+        bool parsedAsType = false;
+        try {
+            auto parsedType = parseType();
+            if (parsedType && check(TokenType::RPAREN)) {
+                expr->intrinsic.type = std::move(parsedType);
+                parsedAsType = true;
+            } else {
+                pos = save;
+            }
+        } catch (...) {
+            pos = save;
+        }
+
+        if (!parsedAsType) {
+            expr->intrinsic.args.push_back(parseExpr());
+        }
+
+        consume(TokenType::RPAREN, "expected ')' after sizeof operand");
+        return expr;
+    }
+
+
     if ((peek().type == TokenType::IDENT && peek().value == "_") || 
         (peek().type == TokenType::UNDERSCORE)) 
     {
