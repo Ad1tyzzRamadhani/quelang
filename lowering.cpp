@@ -1139,6 +1139,17 @@ private:
                 }
             } else if (auto un = dynamic_cast<UnionDef*>(item.get())) {
                 if (un->name && !un->name->parts.empty()) symSet.insert(un->name->parts.back());
+                        } else if (auto un = dynamic_cast<UnionDef*>(item.get())) {
+                if (un->name && !un->name->parts.empty()) {
+                    symSet.insert(un->name->parts.back());
+                    collectUnionFields(un, thisPrefix + "_" + un->name->parts.back());
+                }
+            } else if (auto en = dynamic_cast<EnumDef*>(item.get())) {
+                if (en->name && !en->name->parts.empty()) {
+                    symSet.insert(en->name->parts.back());
+                    enum_sizes_[thisPrefix + "_" + en->name->parts.back()] =
+                        en->underlying_type ? sizeofType(en->underlying_type.get()) : 4;
+                }
             } else if (auto en = dynamic_cast<EnumDef*>(item.get())) {
                 if (en->name && !en->name->parts.empty()) symSet.insert(en->name->parts.back());
             } else if (auto vd = dynamic_cast<VarDecl*>(item.get())) {
