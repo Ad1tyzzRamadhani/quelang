@@ -27,6 +27,16 @@ private:
         std::string mangledType;
     };
 
+    struct FieldMeta {
+        std::string typeName;
+        bool isPtr = false;
+        size_t arrayCount = 1;
+    };
+
+    std::unordered_map<std::string, std::vector<FieldMeta>> union_fields_;
+    std::unordered_map<std::string, size_t> enum_sizes_;
+
+
     std::vector<NamespaceContext> ns_stack_;
     std::unordered_set<std::string> ns_vars_;
     std::unordered_map<std::string, std::unordered_set<std::string>> ns_all_symbols_;
@@ -83,6 +93,70 @@ private:
         }
         return false;
     }
+
+    size_t arrayElemCount(const Type* t) const {
+        if (!t) return 1;
+        size_t n = 1;
+        for (const auto& d : t->array_dims) {
+            if (d && !d->value.empty()) {
+                try { n *= std::stoull(d->value); } catch (...) {}
+            }
+        }
+        return n;
+    }
+
+    void collectUnionFields(UnionDef* un, const std::string& mangledName) {
+        if (!un) return;
+        auto& list = union_fields_[mangledName];
+        list.clear();
+        for (const auto& f : un->fields) {
+            std::string ft = (f.type && f.type->base && !f.type->base->parts.empty())
+                ? resolveQualifiedParts(f.type->base->parts) : "";
+            list.push_back({ft, isPointerLikeType(f.type.get()), arrayElemCount(f.type.get())});
+        }
+    }
+
+    size_t sizeofRaw(const std::string& name, bool isPtr, std::unordered_set<std::string>& seen) const {
+        if (isPtr || name == "ptr") return 8;
+        if (name == "bool" || name == "char" || name == "i8" || name == "byte") return 1;
+        if (name == "short" || name == "unshort" || name == "i16") return 2;
+        if (name == "int" || name == "unint" || name == "float" || name == "i32" || name == "f32") return 4;
+        if (name == "long" || name == "unlong" || name == "flong" ||
+            name == "i64" || name == "f64" || name == "isize" || name == "usize") return 8;
+
+        if (enum_sizes_.count(name)) return enum_sizes_.at(name);
+        if (!seen.insert(name).second) return 8;
+
+        size_t res = 8;
+        if (union_fields_.count(name)) {
+            res = 1;
+            for (const auto& f : union_fields_.at(name)) {
+                size_t fs = sizeofRaw(f.typeName, f.isPtr, seen) * f.arrayCount;
+                if (fs > res) res = fs;
+            }
+        } else {
+            std::string sName = resolveKnownStructName(name);
+            if (sName.empty()) sName = name;
+            if (struct_fields_.count(sName)) {
+                res = 0;
+                for (const auto& f : struct_fields_.at(sName)) {
+                    res += sizeofRaw(f.typeName, f.isPtr, seen) * f.arrayCount;
+                }
+                if (res == 0) res = 1;
+            }
+        }
+
+        seen.erase(name);
+        return res;
+    }
+
+    size_t sizeofType(const Type* t) const {
+        if (!t || !t->base || t->base->parts.empty()) return 8;
+        std::unordered_set<std::string> seen;
+        std::string name = resolveQualifiedParts(t->base->parts);
+        return sizeofRaw(name, isPointerLikeType(t), seen) * arrayElemCount(t);
+    }
+
 
     std::string resolveKnownStructName(const std::string& candidate) const {
         if (candidate.empty()) return "";
