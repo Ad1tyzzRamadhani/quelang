@@ -25,6 +25,8 @@ private:
     struct StructFieldMeta {
         std::string name;
         std::string mangledType;
+        bool isPtr = false;
+        size_t arrayCount = 1;
     };
 
     struct FieldMeta {
