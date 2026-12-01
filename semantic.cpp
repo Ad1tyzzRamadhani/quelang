@@ -1702,6 +1702,23 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
         case Expr::Kind::Move:
             return analyzeUnary(expr);
         case Expr::Kind::Intrinsic: {
+            if (expr->intrinsic.name == "sizeof") {
+                if (!expr->intrinsic.type) {
+                    error(expr, "'sizeof' requires a type");
+                    return invalid;
+                }
+                validateType(expr->intrinsic.type.get(), expr, true);
+                for (auto& dim : expr->intrinsic.type->array_dims) {
+                    if (dim) {
+                        TypeView dt = analyzeLiteral(dim.get());
+                        requireIntegral(dt, dim.get(), "array dimension");
+                    }
+                }
+                TypeView sz_type;
+                sz_type.base = "long";
+                sz_type.valid = true;
+                return sz_type;
+            }
             if (expr->intrinsic.type) {
                 validateType(expr->intrinsic.type.get(), expr, true);
             }
