@@ -1086,7 +1086,7 @@ private:
         }
     }
 
-    void collectStructFields(StructDef* st, const std::string& mangledStructName) {
+    /*void collectStructFields(StructDef* st, const std::string& mangledStructName) {
         if (!st) return;
         auto& fieldList = struct_fields_[mangledStructName];
         fieldList.clear();
@@ -1106,7 +1106,25 @@ private:
                 }
             }
         }
+    }*/
+
+    void collectStructFields(StructDef* st, const std::string& mangledStructName) {
+        if (!st) return;
+        auto& fieldList = struct_fields_[mangledStructName];
+        fieldList.clear();
+        for (const auto& mem : st->members) {
+            if (auto vd = dynamic_cast<VarDecl*>(mem.get())) {
+                std::string fType = (vd->type && vd->type->base && !vd->type->base->parts.empty())
+                    ? resolveQualifiedParts(vd->type->base->parts) : "";
+                bool isPtr = isPointerLikeType(vd->type.get());
+                size_t arrCnt = arrayElemCount(vd->type.get());
+                for (const auto& it : vd->items) {
+                    fieldList.push_back({it.name, fType, isPtr, arrCnt});
+                }
+            }
+        }
     }
+
 
     void collectNamespaceSymbols(NamespaceDecl* ns, const std::string& fullPrefix) {
         if (!ns) return;
