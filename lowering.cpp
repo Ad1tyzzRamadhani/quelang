@@ -1632,16 +1632,20 @@ private:
             }
         } else if (auto un = dynamic_cast<UnionDef*>(node)) {
             if (un->name && !un->name->parts.empty()) {
-                un->name->parts = {qualifyNsName(un->name->parts.back())};
+                std::string mUn = qualifyNsName(un->name->parts.back());
+                un->name->parts = {mUn};
                 un->name->is_absolute = false;
+                for (auto& f : un->fields) resolveTypeNs(f.type.get());
+                collectUnionFields(un, mUn);
             }
-            for (auto& f : un->fields) resolveTypeNs(f.type.get());
         } else if (auto en = dynamic_cast<EnumDef*>(node)) {
             if (en->name && !en->name->parts.empty()) {
-                en->name->parts = {qualifyNsName(en->name->parts.back())};
+                std::string mEn = qualifyNsName(en->name->parts.back());
+                en->name->parts = {mEn};
                 en->name->is_absolute = false;
+                resolveTypeNs(en->underlying_type.get());
+                enum_sizes_[mEn] = en->underlying_type ? sizeofType(en->underlying_type.get()) : 4;
             }
-            resolveTypeNs(en->underlying_type.get());
             for (auto& it : en->items) resolveExprNs(it.value.get());
         } else if (auto vd = dynamic_cast<VarDecl*>(node)) {
             resolveTypeNs(vd->type.get());
@@ -1816,11 +1820,25 @@ private:
                     lowerExpr(item.get());
                 }
                 break;
-            case Expr::Kind::Intrinsic:
-                for (auto& a : expr->intrinsic.args) {
-                    lowerExpr(a.get());
+            case Expr::Kind::Intrinsic: {
+                if (expr->intrinsic.name == "sizeof") {
+                    if (expr->intrinsic.type) resolveTypeNs(expr->intrinsic.type.get());
+                    size_t sz = sizeofType(expr->intrinsic.type.get());
+
+                    auto lit = std::make_unique<Expr>();
+                    lit->kind = Expr::Kind::Literal;
+                    lit->file = expr->file;
+                    lit->line_start = expr->line_start;
+                    lit->column_start = expr->column_start;
+                    lit->literal = std::make_unique<Literal>();
+                    lit->literal->kind = Literal::Kind::Number;
+                    lit->literal->value = std::to_string(sz);
+                    *expr = std::move(*lit);
+                    break;
                 }
+                for (auto& a : expr->intrinsic.args) lowerExpr(a.get());
                 break;
+            }
             default:
                 break;
         }
