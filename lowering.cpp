@@ -1658,6 +1658,8 @@ public:
         struct_methods_.clear();
         pointer_struct_vars_.clear();
         struct_has_ctor_.clear();
+        union_fields_.clear();
+        enum_sizes_.clear();
         struct_fields_.clear();
         var_struct_types_.clear();
         func_return_struct_types_.clear();
@@ -1684,6 +1686,13 @@ public:
                     }
                     collectStructFields(st, stName);
                 }
+            } else if (auto un = dynamic_cast<UnionDef*>(node.get())) {
+                if (un->name && !un->name->parts.empty())
+                    collectUnionFields(un, un->name->parts.back());
+            } else if (auto en = dynamic_cast<EnumDef*>(node.get())) {
+                if (en->name && !en->name->parts.empty())
+                    enum_sizes_[en->name->parts.back()] =
+                        en->underlying_type ? sizeofType(en->underlying_type.get()) : 4;
             } else if (auto ns = dynamic_cast<NamespaceDecl*>(node.get())) {
                 collectNamespaceSymbols(ns, "");
             }
