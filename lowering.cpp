@@ -142,7 +142,7 @@ private:
             if (struct_fields_.count(sName)) {
                 res = 0;
                 for (const auto& f : struct_fields_.at(sName)) {
-                    res += sizeofRaw(f.typeName, f.isPtr, seen) * f.arrayCount;
+                    res += sizeofRaw(f.mangledType, f.isPtr, seen) * f.arrayCount;
                 }
                 if (res == 0) res = 1;
             }
