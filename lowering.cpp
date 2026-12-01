@@ -1158,8 +1158,6 @@ private:
                     collectStructFields(st, mangledSt);
                 }
             } else if (auto un = dynamic_cast<UnionDef*>(item.get())) {
-                if (un->name && !un->name->parts.empty()) symSet.insert(un->name->parts.back());
-                        } else if (auto un = dynamic_cast<UnionDef*>(item.get())) {
                 if (un->name && !un->name->parts.empty()) {
                     symSet.insert(un->name->parts.back());
                     collectUnionFields(un, thisPrefix + "_" + un->name->parts.back());
@@ -1170,8 +1168,6 @@ private:
                     enum_sizes_[thisPrefix + "_" + en->name->parts.back()] =
                         en->underlying_type ? sizeofType(en->underlying_type.get()) : 4;
                 }
-            } else if (auto en = dynamic_cast<EnumDef*>(item.get())) {
-                if (en->name && !en->name->parts.empty()) symSet.insert(en->name->parts.back());
             } else if (auto vd = dynamic_cast<VarDecl*>(item.get())) {
                 for (const auto& it : vd->items) symSet.insert(it.name);
             } else if (auto childNs = dynamic_cast<NamespaceDecl*>(item.get())) {
