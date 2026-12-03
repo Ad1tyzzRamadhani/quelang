@@ -2194,6 +2194,86 @@ private:
                 std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
                 for (auto& it : stmt->var_decl.items) {
                     recordVarStructType(it.name, stmt->var_decl.type.get());
+                    bool isNewArrayAlloc = it.init && it.init->kind == Expr::Kind::New && !it.init->new_expr.array_dims.empty();
+
+                    if (isNewArrayAlloc) {
+                        // Ambil ukuran tipe dasar elemen (misal: sizeof(int))
+                        std::string typeName = (it.init->new_expr.type && !it.init->new_expr.type->parts.empty())
+                            ? it.init->new_expr.type->parts.back() : "ptr";
+                        
+                        auto targetTypeObj = std::make_unique<Type>();
+                        targetTypeObj->base = std::make_unique<QualifiedName>();
+                        targetTypeObj->base->parts = {typeName};
+                        size_t baseSize = sizeofType(targetTypeObj.get());
+
+                        // --- 1. Deklarasi variabel wadah utama (T** arr = __qalloc(8 * dim)) ---
+                        auto varDeclStmt = std::make_unique<Stmt>();
+                        varDeclStmt->kind = Stmt::Kind::VarDecl;
+                        VarDecl singleDecl;
+                        singleDecl.type = cloneType(stmt->var_decl.type.get()); // T**
+                        
+                        VarDecl::Item declItem;
+                        declItem.name = it.name;
+                        
+                        // Buat alokasi wadah: __qalloc(8 * dim) as T**
+                        // (Menggunakan logika lowerNewExpr array)
+                        declItem.init = std::move(it.init); // akan diproses lowerExpr
+                        singleDecl.items.push_back(std::move(declItem));
+                        varDeclStmt->var_decl = std::move(singleDecl);
+                        
+                        lowerStmt(varDeclStmt.get());
+                        expandedDecls.push_back(std::move(varDeclStmt));
+
+                        // --- 2. Buat variabel counter untuk loop (i32 __i = 0) ---
+                        std::string idxVar = "__i_" + std::to_string(err_var_counter++);
+                        auto idxDeclStmt = std::make_unique<Stmt>();
+                        idxDeclStmt->kind = Stmt::Kind::VarDecl;
+                        VarDecl idxVarDecl;
+                        idxVarDecl.type = std::make_unique<Type>();
+                        idxVarDecl.type->base = std::make_unique<QualifiedName>();
+                        idxVarDecl.type->base->parts = {"i32"};
+                        
+                        VarDecl::Item idxItem;
+                        idxItem.name = idxVar;
+                        // Inisialisasi 0
+                        auto zeroLit = std::make_unique<Expr>();
+                        zeroLit->kind = Expr::Kind::Literal;
+                        zeroLit->literal = std::make_unique<Literal>();
+                        zeroLit->literal->kind = Literal::Kind::Number;
+                        zeroLit->literal->value = "0";
+                        idxItem.init = std::move(zeroLit);
+                        
+                        idxVarDecl.items.push_back(std::move(idxItem));
+                        idxDeclStmt->var_decl = std::move(idxVarDecl);
+                        expandedDecls.push_back(std::move(idxDeclStmt));
+
+                        // --- 3. Buat perulangan While untuk alokasi per indeks ---
+                        // while (__i < dim) { arr[__i] = __qalloc(baseSize); __i = __i + 1; }
+                        auto whileStmt = std::make_unique<Stmt>();
+                        whileStmt->kind = Stmt::Kind::While;
+
+                        // Kondisi: __i < dim
+                        auto condExpr = std::make_unique<Expr>();
+                        condExpr->kind = Expr::Kind::Binary;
+                        condExpr->binary.op = BinaryOp::Lt;
+                        condExpr->binary.lhs = makeIdentExpr(idxVar);
+                        condExpr->binary.rhs = cloneExpr(singleDecl.items[0].init->new_expr.array_dims[0].get());
+                        whileStmt->while_stmt.cond = std::move(condExpr);
+
+                        // Body perulangan
+                        auto bodyBlock = std::make_unique<Stmt>();
+                        bodyBlock->kind = Stmt::Kind::Block;
+
+                        // arr[__i] = __qalloc(baseSize) as T*
+                        // (Implementasi assignment arr[i] = __qalloc(...))
+                        
+                        // Increment: __i = __i + 1
+                        // ...
+
+                        whileStmt->while_stmt.body = std::move(bodyBlock);
+                        expandedDecls.push_back(std::move(whileStmt));
+
+                    }
                     if (it.init) {
                         lowerExpr(it.init.get());
                         collectAndLowerCoalesceInExpr(it.init.get(), prefix);
