@@ -913,7 +913,7 @@ private:
     }
 
     // -------------------------------------------------------------
-    // 1. Lowering Expr::Kind::New (Alokasi Tunggal, Array, & Constructor)
+    // 1. Lowering Expr::Kind::New (Alokasi Tunggal & Array of Pointers)
     // -------------------------------------------------------------
     void lowerNewExpr(Expr* expr) {
         if (!expr || expr->kind != Expr::Kind::New) return;
@@ -933,18 +933,15 @@ private:
         std::string resolvedStruct = resolveKnownStructName(typeName);
         if (!resolvedStruct.empty()) typeName = resolvedStruct;
 
-        // HITUNG UKURAN SEBENARNYA MENGGUNAKAN sizeofType (DI-LOWER DI SINI)
-        auto targetTypeObj = std::make_unique<Type>();
-        targetTypeObj->base = std::make_unique<QualifiedName>();
-        targetTypeObj->base->parts = {typeName.empty() ? "ptr" : typeName};
-        size_t baseSize = sizeofType(targetTypeObj.get());
-
         bool isArrayAlloc = !expr->new_expr.array_dims.empty();
 
         if (!isArrayAlloc) {
-            // --- ALOKASI TUNGGAL ---
-            // T* obj = __qalloc(calculated_size);
-            
+            // --- ALOKASI TUNGGAL (`new T`) ---
+            auto targetTypeObj = std::make_unique<Type>();
+            targetTypeObj->base = std::make_unique<QualifiedName>();
+            targetTypeObj->base->parts = {typeName.empty() ? "ptr" : typeName};
+            size_t baseSize = sizeofType(targetTypeObj.get());
+
             auto callAlloc = std::make_unique<Expr>();
             callAlloc->kind = Expr::Kind::Postfix;
             callAlloc->postfix.base = makeIdentExpr("__qalloc", false);
@@ -976,9 +973,10 @@ private:
 
             *expr = std::move(*castExpr);
         } else {
-            // --- ALOKASI ARRAY (`new [dim]T`) ---
-            // T* arr = __qalloc(baseSize * dim);
-            
+            // --- ALOKASI ARRAY OF POINTERS (`new [dim]T`) ---
+            // Memesan wadah pointer utama: sizeof(ptr) * dim, di-cast ke T**
+            size_t ptrSize = 8; // Ukuran pointer (sizeof(ptr))
+
             auto callAlloc = std::make_unique<Expr>();
             callAlloc->kind = Expr::Kind::Postfix;
             callAlloc->postfix.base = makeIdentExpr("__qalloc", false);
@@ -990,9 +988,8 @@ private:
             sizeLit->kind = Expr::Kind::Literal;
             sizeLit->literal = std::make_unique<Literal>();
             sizeLit->literal->kind = Literal::Kind::Number;
-            sizeLit->literal->value = std::to_string(baseSize);
+            sizeLit->literal->value = std::to_string(ptrSize);
 
-            // baseSize * dim[0]
             auto binExpr = std::make_unique<Expr>();
             binExpr->kind = Expr::Kind::Binary;
             binExpr->binary.op = BinaryOp::Mul;
@@ -1002,7 +999,7 @@ private:
             callOp.args.push_back(std::move(binExpr));
             callAlloc->postfix.ops.push_back(std::move(callOp));
 
-            // Cast ke T*
+            // Cast ke T** (Array of Pointers)
             auto castExpr = std::make_unique<Expr>();
             castExpr->kind = Expr::Kind::Cast;
             castExpr->cast.base = std::move(callAlloc);
@@ -1010,9 +1007,15 @@ private:
             auto targetType = std::make_unique<Type>();
             targetType->base = std::make_unique<QualifiedName>();
             targetType->base->parts = {typeName.empty() ? "ptr" : typeName};
-            TypeModifier pMod;
-            pMod.kind = TypeModifier::Kind::Pointer;
-            targetType->modifiers.push_back(std::move(pMod));
+            
+            TypeModifier pMod1;
+            pMod1.kind = TypeModifier::Kind::Pointer;
+            targetType->modifiers.push_back(std::move(pMod1));
+
+            TypeModifier pMod2;
+            pMod2.kind = TypeModifier::Kind::Pointer;
+            targetType->modifiers.push_back(std::move(pMod2));
+            
             castExpr->cast.target = std::move(targetType);
 
             *expr = std::move(*castExpr);
