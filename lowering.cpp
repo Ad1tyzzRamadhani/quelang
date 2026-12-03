@@ -2296,6 +2296,14 @@ private:
                         }
                     }
                 }
+                if (!expandedDecls.empty()) {
+                    auto blk = std::make_unique<Stmt>();
+                    blk->kind = Stmt::Kind::Block;
+                    for (auto& d : expandedDecls) {
+                        blk->block.stmts.push_back(std::move(d));
+                    }
+                    *stmt = std::move(*blk);
+                }
                 if (!prefix.empty() || !suffixCtorCalls.empty()) {
                     auto blk = std::make_unique<Stmt>();
                     blk->kind = Stmt::Kind::Block;
