@@ -1020,44 +1020,70 @@ private:
     }
 
     // -------------------------------------------------------------
-    // 2. Lowering Stmt::Kind::Drop (Dealokasi lewat __qfree & Set ke Null)
+    // 2. Lowering Stmt::Kind::Drop (Dealokasi __qfree, Wipe, & Set ke Null)
     // -------------------------------------------------------------
     void lowerDropStmt(Stmt* stmt) {
         if (!stmt || stmt->kind != Stmt::Kind::Drop) return;
 
-        // Ambil salinan ekspresi (misal: variabel 'i') sebelum dipindahkan ke __qfree
-        auto targetExpr = cloneExpr(stmt->drop_stmt.expr.get());
+        // Buat salinan ekspresi (misal: 'i') untuk dipakai di free, wipe, dan assignment null
+        auto targetExpr1 = cloneExpr(stmt->drop_stmt.expr.get());
+        auto targetExpr2 = cloneExpr(stmt->drop_stmt.expr.get());
+        auto targetExpr3 = cloneExpr(stmt->drop_stmt.expr.get());
+
         lowerExpr(stmt->drop_stmt.expr.get());
 
-        // Statement 1: __qfree(expr)
+        // --- Statement 1: __qfree(expr) ---
         auto freeCall = std::make_unique<Expr>();
         freeCall->kind = Expr::Kind::Postfix;
         freeCall->postfix.base = makeIdentExpr("__qfree", false);
 
-        Expr::PostfixOp callOp;
-        callOp.kind = Expr::PostfixOp::Kind::Call;
-        callOp.args.push_back(std::move(stmt->drop_stmt.expr));
-        freeCall->postfix.ops.push_back(std::move(callOp));
+        Expr::PostfixOp freeCallOp;
+        freeCallOp.kind = Expr::PostfixOp::Kind::Call;
+        freeCallOp.args.push_back(std::move(stmt->drop_stmt.expr));
+        freeCall->postfix.ops.push_back(std::move(freeCallOp));
 
         auto freeStmt = std::make_unique<Stmt>();
         freeStmt->kind = Stmt::Kind::ExprStmt;
         freeStmt->expr_stmt = std::move(freeCall);
 
-        // Statement 2: expr = null
+        // --- Statement 2: __qwipe(expr, size) ---
+        auto wipeCall = std::make_unique<Expr>();
+        wipeCall->kind = Expr::Kind::Postfix;
+        wipeCall->postfix.base = makeIdentExpr("__qwipe", false);
+
+        Expr::PostfixOp wipeCallOp;
+        wipeCallOp.kind = Expr::PostfixOp::Kind::Call;
+        wipeCallOp.args.push_back(std::move(targetExpr1)); // Arg 1: pointer
+
+        auto sizeLit = std::make_unique<Expr>();
+        sizeLit->kind = Expr::Kind::Literal;
+        sizeLit->literal = std::make_unique<Literal>();
+        sizeLit->literal->kind = Literal::Kind::Number;
+        sizeLit->literal->value = "8"; // Ukuran default byte (misal 8 byte pointer/struktur)
+        wipeCallOp.args.push_back(std::move(sizeLit));   // Arg 2: ukuran byte
+
+        wipeCall->postfix.ops.push_back(std::move(wipeCallOp));
+
+        auto wipeStmt = std::make_unique<Stmt>();
+        wipeStmt->kind = Stmt::Kind::ExprStmt;
+        wipeStmt->expr_stmt = std::move(wipeCall);
+
+        // --- Statement 3: expr = null ---
         auto assignExpr = std::make_unique<Expr>();
         assignExpr->kind = Expr::Kind::Assign;
         assignExpr->assign.op = AssignOp::Assign;
-        assignExpr->assign.lhs = std::move(targetExpr);
+        assignExpr->assign.lhs = std::move(targetExpr2);
         assignExpr->assign.rhs = makeNullLiteral();
 
         auto assignStmt = std::make_unique<Stmt>();
         assignStmt->kind = Stmt::Kind::ExprStmt;
         assignStmt->expr_stmt = std::move(assignExpr);
 
-        // Bungkus keduanya ke dalam sebuah Stmt::Block
+        // --- Gabungkan ketiganya ke dalam Stmt::Block ---
         auto blockStmt = std::make_unique<Stmt>();
         blockStmt->kind = Stmt::Kind::Block;
         blockStmt->block.stmts.push_back(std::move(freeStmt));
+        blockStmt->block.stmts.push_back(std::move(wipeStmt));
         blockStmt->block.stmts.push_back(std::move(assignStmt));
 
         *stmt = std::move(*blockStmt);
