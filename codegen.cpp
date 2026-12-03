@@ -18,10 +18,9 @@ public:
         pointerStructTypes_.clear();
 
         out_ << "extern def void __panic(ptr)\n";
-        out_ << "extern def ptr __qalloc(i64)\n";
-        out_ << "extern def void __free(ptr)\n";
-        out_ << "extern def void __qwipe(ptr)\n";
-        out_ << "extern def void __qdrop(ptr)\n";
+        out_ << "extern def ptr __qalloc(i32)\n";
+        out_ << "extern def void __qfree(ptr)\n";
+        out_ << "extern def void __qwipe(ptr, i32)\n";
         //out_ << "extern def void __panic(ptr)\n";
         //out_ << "extern def void __panic(ptr)\n";
 
