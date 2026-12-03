@@ -933,12 +933,17 @@ private:
         std::string resolvedStruct = resolveKnownStructName(typeName);
         if (!resolvedStruct.empty()) typeName = resolvedStruct;
 
+        // HITUNG UKURAN SEBENARNYA MENGGUNAKAN sizeofType (DI-LOWER DI SINI)
+        auto targetTypeObj = std::make_unique<Type>();
+        targetTypeObj->base = std::make_unique<QualifiedName>();
+        targetTypeObj->base->parts = {typeName.empty() ? "ptr" : typeName};
+        size_t baseSize = sizeofType(targetTypeObj.get());
+
         bool isArrayAlloc = !expr->new_expr.array_dims.empty();
 
         if (!isArrayAlloc) {
             // --- ALOKASI TUNGGAL ---
-            // T* obj = __qalloc(sizeof(T));
-            // [Opsional] Jika struct punya constructor, panggil T_construct(obj, args...)
+            // T* obj = __qalloc(calculated_size);
             
             auto callAlloc = std::make_unique<Expr>();
             callAlloc->kind = Expr::Kind::Postfix;
@@ -947,15 +952,13 @@ private:
             Expr::PostfixOp callOp;
             callOp.kind = Expr::PostfixOp::Kind::Call;
 
-            auto sizeExpr = std::make_unique<Expr>();
-            sizeExpr->kind = Expr::Kind::Intrinsic;
-            sizeExpr->intrinsic.name = "sizeof";
-            auto tObj = std::make_unique<Type>();
-            tObj->base = std::make_unique<QualifiedName>();
-            tObj->base->parts = {typeName.empty() ? "ptr" : typeName};
-            sizeExpr->intrinsic.type = std::move(tObj);
+            auto sizeLit = std::make_unique<Expr>();
+            sizeLit->kind = Expr::Kind::Literal;
+            sizeLit->literal = std::make_unique<Literal>();
+            sizeLit->literal->kind = Literal::Kind::Number;
+            sizeLit->literal->value = std::to_string(baseSize);
 
-            callOp.args.push_back(std::move(sizeExpr));
+            callOp.args.push_back(std::move(sizeLit));
             callAlloc->postfix.ops.push_back(std::move(callOp));
 
             // Cast ke T*
@@ -974,9 +977,7 @@ private:
             *expr = std::move(*castExpr);
         } else {
             // --- ALOKASI ARRAY (`new [dim]T`) ---
-            // Sesuai permintaan: 
-            // T* arr = __qalloc(sizeof(T) * dim);
-            // (Atau alokasi elemen jika berupa pointer array of pointers)
+            // T* arr = __qalloc(baseSize * dim);
             
             auto callAlloc = std::make_unique<Expr>();
             callAlloc->kind = Expr::Kind::Postfix;
@@ -985,19 +986,17 @@ private:
             Expr::PostfixOp callOp;
             callOp.kind = Expr::PostfixOp::Kind::Call;
 
-            auto sizeExpr = std::make_unique<Expr>();
-            sizeExpr->kind = Expr::Kind::Intrinsic;
-            sizeExpr->intrinsic.name = "sizeof";
-            auto tObj = std::make_unique<Type>();
-            tObj->base = std::make_unique<QualifiedName>();
-            tObj->base->parts = {typeName.empty() ? "ptr" : typeName};
-            sizeExpr->intrinsic.type = std::move(tObj);
+            auto sizeLit = std::make_unique<Expr>();
+            sizeLit->kind = Expr::Kind::Literal;
+            sizeLit->literal = std::make_unique<Literal>();
+            sizeLit->literal->kind = Literal::Kind::Number;
+            sizeLit->literal->value = std::to_string(baseSize);
 
-            // sizeof(T) * dim[0]
+            // baseSize * dim[0]
             auto binExpr = std::make_unique<Expr>();
             binExpr->kind = Expr::Kind::Binary;
             binExpr->binary.op = BinaryOp::Mul;
-            binExpr->binary.lhs = std::move(sizeExpr);
+            binExpr->binary.lhs = std::move(sizeLit);
             binExpr->binary.rhs = cloneExpr(expr->new_expr.array_dims[0].get());
 
             callOp.args.push_back(std::move(binExpr));
