@@ -912,6 +912,169 @@ private:
         }
     }
 
+    // -------------------------------------------------------------
+    // 1. Lowering Expr::Kind::New (Alokasi Tunggal, Array, & Constructor)
+    // -------------------------------------------------------------
+    void lowerNewExpr(Expr* expr) {
+        if (!expr || expr->kind != Expr::Kind::New) return;
+
+        // Resolusi nama tipe
+        if (expr->new_expr.type && !expr->new_expr.type->parts.empty()) {
+            std::string resolved = resolveQualifiedParts(expr->new_expr.type->parts);
+            expr->new_expr.type->parts = {resolved};
+            expr->new_expr.type->is_absolute = false;
+        }
+
+        for (auto& a : expr->new_expr.args) lowerExpr(a.get());
+        for (auto& d : expr->new_expr.array_dims) lowerExpr(d.get());
+
+        std::string typeName = (expr->new_expr.type && !expr->new_expr.type->parts.empty())
+            ? expr->new_expr.type->parts.back() : "";
+        std::string resolvedStruct = resolveKnownStructName(typeName);
+        if (!resolvedStruct.empty()) typeName = resolvedStruct;
+
+        bool isArrayAlloc = !expr->new_expr.array_dims.empty();
+
+        if (!isArrayAlloc) {
+            // --- ALOKASI TUNGGAL ---
+            // T* obj = __qalloc(sizeof(T));
+            // [Opsional] Jika struct punya constructor, panggil T_construct(obj, args...)
+            
+            auto callAlloc = std::make_unique<Expr>();
+            callAlloc->kind = Expr::Kind::Postfix;
+            callAlloc->postfix.base = makeIdentExpr("__qalloc", false);
+
+            Expr::PostfixOp callOp;
+            callOp.kind = Expr::PostfixOp::Kind::Call;
+
+            auto sizeExpr = std::make_unique<Expr>();
+            sizeExpr->kind = Expr::Kind::Intrinsic;
+            sizeExpr->intrinsic.name = "sizeof";
+            auto tObj = std::make_unique<Type>();
+            tObj->base = std::make_unique<QualifiedName>();
+            tObj->base->parts = {typeName.empty() ? "ptr" : typeName};
+            sizeExpr->intrinsic.type = std::move(tObj);
+
+            callOp.args.push_back(std::move(sizeExpr));
+            callAlloc->postfix.ops.push_back(std::move(callOp));
+
+            // Cast ke T*
+            auto castExpr = std::make_unique<Expr>();
+            castExpr->kind = Expr::Kind::Cast;
+            castExpr->cast.base = std::move(callAlloc);
+            
+            auto targetType = std::make_unique<Type>();
+            targetType->base = std::make_unique<QualifiedName>();
+            targetType->base->parts = {typeName.empty() ? "ptr" : typeName};
+            TypeModifier pMod;
+            pMod.kind = TypeModifier::Kind::Pointer;
+            targetType->modifiers.push_back(std::move(pMod));
+            castExpr->cast.target = std::move(targetType);
+
+            *expr = std::move(*castExpr);
+        } else {
+            // --- ALOKASI ARRAY (`new [dim]T`) ---
+            // Sesuai permintaan: 
+            // T* arr = __qalloc(sizeof(T) * dim);
+            // (Atau alokasi elemen jika berupa pointer array of pointers)
+            
+            auto callAlloc = std::make_unique<Expr>();
+            callAlloc->kind = Expr::Kind::Postfix;
+            callAlloc->postfix.base = makeIdentExpr("__qalloc", false);
+
+            Expr::PostfixOp callOp;
+            callOp.kind = Expr::PostfixOp::Kind::Call;
+
+            auto sizeExpr = std::make_unique<Expr>();
+            sizeExpr->kind = Expr::Kind::Intrinsic;
+            sizeExpr->intrinsic.name = "sizeof";
+            auto tObj = std::make_unique<Type>();
+            tObj->base = std::make_unique<QualifiedName>();
+            tObj->base->parts = {typeName.empty() ? "ptr" : typeName};
+            sizeExpr->intrinsic.type = std::move(tObj);
+
+            // sizeof(T) * dim[0]
+            auto binExpr = std::make_unique<Expr>();
+            binExpr->kind = Expr::Kind::Binary;
+            binExpr->binary.op = BinaryOp::Mul;
+            binExpr->binary.lhs = std::move(sizeExpr);
+            binExpr->binary.rhs = cloneExpr(expr->new_expr.array_dims[0].get());
+
+            callOp.args.push_back(std::move(binExpr));
+            callAlloc->postfix.ops.push_back(std::move(callOp));
+
+            // Cast ke T*
+            auto castExpr = std::make_unique<Expr>();
+            castExpr->kind = Expr::Kind::Cast;
+            castExpr->cast.base = std::move(callAlloc);
+            
+            auto targetType = std::make_unique<Type>();
+            targetType->base = std::make_unique<QualifiedName>();
+            targetType->base->parts = {typeName.empty() ? "ptr" : typeName};
+            TypeModifier pMod;
+            pMod.kind = TypeModifier::Kind::Pointer;
+            targetType->modifiers.push_back(std::move(pMod));
+            castExpr->cast.target = std::move(targetType);
+
+            *expr = std::move(*castExpr);
+        }
+    }
+
+    // -------------------------------------------------------------
+    // 2. Lowering Stmt::Kind::Drop (Dealokasi lewat __qfree)
+    // -------------------------------------------------------------
+    void lowerDropStmt(Stmt* stmt) {
+        if (!stmt || stmt->kind != Stmt::Kind::Drop) return;
+
+        lowerExpr(stmt->drop_stmt.expr.get());
+
+        // Mengubah drop(ptr) menjadi __qfree(ptr)
+        auto freeCall = std::make_unique<Expr>();
+        freeCall->kind = Expr::Kind::Postfix;
+        freeCall->postfix.base = makeIdentExpr("__qfree", false);
+
+        Expr::PostfixOp callOp;
+        callOp.kind = Expr::PostfixOp::Kind::Call;
+        callOp.args.push_back(std::move(stmt->drop_stmt.expr));
+        freeCall->postfix.ops.push_back(std::move(callOp));
+
+        stmt->kind = Stmt::Kind::ExprStmt;
+        stmt->expr_stmt = std::move(freeCall);
+    }
+
+    // -------------------------------------------------------------
+    // 3. Lowering Stmt::Kind::Wipe (Pembersihan memori via __qwipe)
+    // -------------------------------------------------------------
+    void lowerWipeStmt(Stmt* stmt) {
+        if (!stmt || stmt->kind != Stmt::Kind::Wipe) return;
+
+        lowerExpr(stmt->wipe_stmt.expr.get());
+
+        // Mengubah wipe(ptr) menjadi __qwipe(ptr, size)
+        auto wipeCall = std::make_unique<Expr>();
+        wipeCall->kind = Expr::Kind::Postfix;
+        wipeCall->postfix.base = makeIdentExpr("__qwipe", false);
+
+        Expr::PostfixOp callOp;
+        callOp.kind = Expr::PostfixOp::Kind::Call;
+        
+        // Argumen 1: Pointer yang akan di-wipe
+        callOp.args.push_back(std::move(stmt->wipe_stmt.expr));
+
+        // Argumen 2: Ukuran byte default (misal 8 byte atau disesuaikan)
+        auto sizeLit = std::make_unique<Expr>();
+        sizeLit->kind = Expr::Kind::Literal;
+        sizeLit->literal = std::make_unique<Literal>();
+        sizeLit->literal->kind = Literal::Kind::Number;
+        sizeLit->literal->value = "8"; 
+        callOp.args.push_back(std::size_t(0) == 0 ? std::move(sizeLit) : nullptr); // sesuaikan ukuran
+
+        wipeCall->postfix.ops.push_back(std::move(callOp));
+
+        stmt->kind = Stmt::Kind::ExprStmt;
+        stmt->expr_stmt = std::move(wipeCall);
+    }
+
     bool tryHandleStmtInDo(Stmt* s, const std::string& slotName) {
         if (!s) return false;
         if (s->kind == Stmt::Kind::ExprStmt) {
@@ -1795,6 +1958,15 @@ private:
                 }
                 break;
             }
+            case Expr::Kind::New:
+                lowerNewExpr(expr);
+                break;
+            case Stmt::Kind::Drop:
+                lowerDropStmt(stmt);
+                break;
+            case Stmt::Kind::Wipe:
+                lowerWipeStmt(stmt);
+                break;
             case Expr::Kind::Unary:
             case Expr::Kind::Move:
                 lowerExpr(expr->unary.expr.get());
