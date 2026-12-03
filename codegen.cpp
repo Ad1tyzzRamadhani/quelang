@@ -17,7 +17,15 @@ public:
         structDefinitions_.clear();
         pointerStructTypes_.clear();
 
-                for (const auto& node : program->decls) {
+        out_ << "extern def void __panic(ptr)\n";
+        out_ << "extern def ptr __qalloc(i64)\n";
+        out_ << "extern def void __free(ptr)\n";
+        out_ << "extern def void __qwipe(ptr)\n";
+        out_ << "extern def void __qdrop(ptr)\n";
+        //out_ << "extern def void __panic(ptr)\n";
+        //out_ << "extern def void __panic(ptr)\n";
+
+        for (const auto& node : program->decls) {
             if (auto structDef = dynamic_cast<StructDef*>(node.get())) {
                 emitStruct(structDef);
             } else if (auto unionDef = dynamic_cast<UnionDef*>(node.get())) {
