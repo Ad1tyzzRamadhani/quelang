@@ -1020,14 +1020,16 @@ private:
     }
 
     // -------------------------------------------------------------
-    // 2. Lowering Stmt::Kind::Drop (Dealokasi lewat __qfree)
+    // 2. Lowering Stmt::Kind::Drop (Dealokasi lewat __qfree & Set ke Null)
     // -------------------------------------------------------------
     void lowerDropStmt(Stmt* stmt) {
         if (!stmt || stmt->kind != Stmt::Kind::Drop) return;
 
+        // Ambil salinan ekspresi (misal: variabel 'i') sebelum dipindahkan ke __qfree
+        auto targetExpr = cloneExpr(stmt->drop_stmt.expr.get());
         lowerExpr(stmt->drop_stmt.expr.get());
 
-        // Mengubah drop(ptr) menjadi __qfree(ptr)
+        // Statement 1: __qfree(expr)
         auto freeCall = std::make_unique<Expr>();
         freeCall->kind = Expr::Kind::Postfix;
         freeCall->postfix.base = makeIdentExpr("__qfree", false);
@@ -1037,8 +1039,28 @@ private:
         callOp.args.push_back(std::move(stmt->drop_stmt.expr));
         freeCall->postfix.ops.push_back(std::move(callOp));
 
-        stmt->kind = Stmt::Kind::ExprStmt;
-        stmt->expr_stmt = std::move(freeCall);
+        auto freeStmt = std::make_unique<Stmt>();
+        freeStmt->kind = Stmt::Kind::ExprStmt;
+        freeStmt->expr_stmt = std::move(freeCall);
+
+        // Statement 2: expr = null
+        auto assignExpr = std::make_unique<Expr>();
+        assignExpr->kind = Expr::Kind::Assign;
+        assignExpr->assign.op = AssignOp::Assign;
+        assignExpr->assign.lhs = std::move(targetExpr);
+        assignExpr->assign.rhs = makeNullLiteral();
+
+        auto assignStmt = std::make_unique<Stmt>();
+        assignStmt->kind = Stmt::Kind::ExprStmt;
+        assignStmt->expr_stmt = std::move(assignExpr);
+
+        // Bungkus keduanya ke dalam sebuah Stmt::Block
+        auto blockStmt = std::make_unique<Stmt>();
+        blockStmt->kind = Stmt::Kind::Block;
+        blockStmt->block.stmts.push_back(std::move(freeStmt));
+        blockStmt->block.stmts.push_back(std::move(assignStmt));
+
+        *stmt = std::move(*blockStmt);
     }
 
     // -------------------------------------------------------------
