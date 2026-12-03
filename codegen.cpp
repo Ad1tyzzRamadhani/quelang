@@ -17,6 +17,11 @@ public:
         structDefinitions_.clear();
         pointerStructTypes_.clear();
 
+        functionReturnTypes_["__panic"] = "void";
+        functionReturnTypes_["__qalloc"] = "ptr";
+        functionReturnTypes_["__qfree"] = "void";
+        functionReturnTypes_["__qwipe"] = "void";
+
         out_ << "extern def void __panic(ptr)\n";
         out_ << "extern def ptr __qalloc(i32)\n";
         out_ << "extern def void __qfree(ptr)\n";
