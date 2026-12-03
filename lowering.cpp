@@ -2192,6 +2192,8 @@ private:
                 recordVarStructType("", stmt->var_decl.type.get());
                 std::vector<std::unique_ptr<Stmt>> prefix;
                 std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
+                std::vector<std::unique_ptr<Stmt>> expandedDecls;
+
                 for (auto& it : stmt->var_decl.items) {
                     recordVarStructType(it.name, stmt->var_decl.type.get());
                     bool isNewArrayAlloc = it.init && it.init->kind == Expr::Kind::New && !it.init->new_expr.array_dims.empty();
