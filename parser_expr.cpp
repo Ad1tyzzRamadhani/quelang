@@ -342,6 +342,12 @@ std::unique_ptr<Expr> ParseState::parsePrimary() {
         expr->line_start = newTok.line;
         expr->column_start = newTok.column;
         expr->kind = Expr::Kind::New;
+        if (match(TokenType::LBRACKET)) {
+            if (!check(TokenType::RBRACKET)) {
+                expr->new_expr.array_dims.push_back(parseExpr());
+            } else error("array dimension inside 'new' expression cannot be empty");
+            consume(TokenType::RBRACKET,"expected ']' to close array dimension in 'new' expression");
+        }
         if (match(TokenType::LPAREN)) {
             if(check(TokenType::NUMBER) || check(TokenType::HEXNUMBER) || check(TokenType::BINARYNUMBER)) {
                 expr->new_expr.alloc_size = parseLiteral(advance());
@@ -358,12 +364,6 @@ std::unique_ptr<Expr> ParseState::parsePrimary() {
                 } while (match(TokenType::COMMA));
             }
             consume(TokenType::RPAREN, "expected ')' after constructor arguments in 'new' expression");
-        }
-        while (match(TokenType::LBRACKET)) {
-            if (!check(TokenType::RBRACKET)) {
-                expr->new_expr.array_dims.push_back(parseExpr());
-            } else error("array dimension inside 'new' expression cannot be empty");
-            consume(TokenType::RBRACKET,"expected ']' to close array dimension in 'new' expression");
         }
 
         return expr;
