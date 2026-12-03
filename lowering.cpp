@@ -1961,12 +1961,6 @@ private:
             case Expr::Kind::New:
                 lowerNewExpr(expr);
                 break;
-            case Stmt::Kind::Drop:
-                lowerDropStmt(stmt);
-                break;
-            case Stmt::Kind::Wipe:
-                lowerWipeStmt(stmt);
-                break;
             case Expr::Kind::Unary:
             case Expr::Kind::Move:
                 lowerExpr(expr->unary.expr.get());
@@ -2378,7 +2372,12 @@ private:
                 if (stmt->unsafe_stmt.stmt) lowerStmt(stmt->unsafe_stmt.stmt.get());
                 break;
             }
-
+            case Stmt::Kind::Drop:
+                lowerDropStmt(stmt);
+                break;
+            case Stmt::Kind::Wipe:
+                lowerWipeStmt(stmt);
+                break;
             case Stmt::Kind::ThrowStmt: {
                 auto assignExpr = std::make_unique<Expr>();
                 assignExpr->kind = Expr::Kind::Assign;
