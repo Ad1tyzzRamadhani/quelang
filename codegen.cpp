@@ -22,12 +22,14 @@ public:
         functionReturnTypes_["__qfree"] = "void";
         functionReturnTypes_["__qwipe"] = "void";
 
+        if(!nostd) {
         out_ << "extern def void __panic(ptr)\n";
         out_ << "extern def ptr __qalloc(i32)\n";
         out_ << "extern def void __qfree(ptr)\n";
         out_ << "extern def void __qwipe(ptr,i32)\n";
         //out_ << "extern def void __panic(ptr)\n";
         //out_ << "extern def void __panic(ptr)\n";
+        }
 
         for (const auto& node : program->decls) {
             if (auto structDef = dynamic_cast<StructDef*>(node.get())) {
