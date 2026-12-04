@@ -2187,7 +2187,6 @@ private:
                 }
                 break;
             }
-
             case Stmt::Kind::VarDecl: {
                 recordVarStructType("", stmt->var_decl.type.get());
                 std::vector<std::unique_ptr<Stmt>> prefix;
@@ -2199,7 +2198,7 @@ private:
                     bool isNewArrayAlloc = it.init && it.init->kind == Expr::Kind::New && !it.init->new_expr.array_dims.empty();
 
                     if (isNewArrayAlloc) {
-                        // 1. Ambil ukuran tipe dasar elemen (misal: sizeof(int))
+                        // 1. Ambil ukuran tipe dasar elemen
                         std::string typeName = (it.init->new_expr.type && !it.init->new_expr.type->parts.empty())
                             ? it.init->new_expr.type->parts.back() : "ptr";
                         
@@ -2208,7 +2207,7 @@ private:
                         targetTypeObj->base->parts = {typeName};
                         size_t baseSize = sizeofType(targetTypeObj.get());
 
-                        // 2. Deklarasi wadah utama: int** arr = __qalloc(8 * dim) as int**;
+                        // 2. Deklarasi wadah utama: int** arr = __qalloc(8 * dim)
                         auto varDeclStmt = std::make_unique<Stmt>();
                         varDeclStmt->kind = Stmt::Kind::VarDecl;
                         VarDecl singleDecl;
@@ -2223,7 +2222,7 @@ private:
                         lowerStmt(varDeclStmt.get());
                         expandedDecls.push_back(std::move(varDeclStmt));
 
-                        // 3. Buat counter loop: i32 __i = 0;
+                        // 3. Buat counter: i32 __i = 0
                         std::string idxVar = "__i_" + std::to_string(err_var_counter++);
                         auto idxDeclStmt = std::make_unique<Stmt>();
                         idxDeclStmt->kind = Stmt::Kind::VarDecl;
@@ -2245,30 +2244,25 @@ private:
                         idxDeclStmt->var_decl = std::move(idxVarDecl);
                         expandedDecls.push_back(std::move(idxDeclStmt));
 
-                        // 4. Buat perulangan While: while (__i < dim) { arr[__i] = __qalloc(baseSize); __i = __i + 1; }
+                        // 4. Buat while loop untuk alokasi per index: arr[__i] = __qalloc(baseSize)
                         auto whileStmt = std::make_unique<Stmt>();
                         whileStmt->kind = Stmt::Kind::While;
 
-                        // Kondisi: __i < dim
                         auto condExpr = std::make_unique<Expr>();
                         condExpr->kind = Expr::Kind::Binary;
                         condExpr->binary.op = BinaryOp::Lt;
                         condExpr->binary.lhs = makeIdentExpr(idxVar);
-                        // Ambil dimensi array asli dari ekspresi new
-                        auto dimClone = cloneExpr(varDeclStmt->var_decl.items[0].init->new_expr.array_dims[0].get());
-                        condExpr->binary.rhs = std::move(dimClone);
+                        condExpr->binary.rhs = cloneExpr(varDeclStmt->var_decl.items[0].init->new_expr.array_dims[0].get());
                         whileStmt->while_stmt.cond = std::move(condExpr);
 
-                        // Body perulangan
                         auto bodyBlock = std::make_unique<Stmt>();
                         bodyBlock->kind = Stmt::Kind::Block;
 
-                        // --- Assign: arr[__i] = __qalloc(baseSize) ---
+                        // arr[__i] = __qalloc(baseSize)
                         auto assignExpr = std::make_unique<Expr>();
                         assignExpr->kind = Expr::Kind::Assign;
                         assignExpr->assign.op = AssignOp::Assign;
 
-                        // Sisi kiri: arr[__i] (Postfix Index Access)
                         auto indexAccess = std::make_unique<Expr>();
                         indexAccess->kind = Expr::Kind::Postfix;
                         indexAccess->postfix.base = makeIdentExpr(it.name);
@@ -2276,10 +2270,8 @@ private:
                         indexOp.kind = Expr::PostfixOp::Kind::Index;
                         indexOp.index = makeIdentExpr(idxVar);
                         indexAccess->postfix.ops.push_back(std::move(indexOp));
-
                         assignExpr->assign.lhs = std::move(indexAccess);
 
-                        // Sisi kanan: __qalloc(baseSize) cast ke T*
                         auto allocCall = std::make_unique<Expr>();
                         allocCall->kind = Expr::Kind::Postfix;
                         allocCall->postfix.base = makeIdentExpr("__qalloc", false);
@@ -2292,7 +2284,6 @@ private:
                         sizeLit->literal->value = std::to_string(baseSize);
                         callOp.args.push_back(std::move(sizeLit));
                         allocCall->postfix.ops.push_back(std::move(callOp));
-
                         assignExpr->assign.rhs = std::move(allocCall);
 
                         auto assignStmt = std::make_unique<Stmt>();
@@ -2300,7 +2291,7 @@ private:
                         assignStmt->expr_stmt = std::move(assignExpr);
                         bodyBlock->block.stmts.push_back(std::move(assignStmt));
 
-                        // --- Increment counter: __i = __i + 1 ---
+                        // __i = __i + 1
                         auto incAssign = std::make_unique<Expr>();
                         incAssign->kind = Expr::Kind::Assign;
                         incAssign->assign.op = AssignOp::Assign;
@@ -2316,7 +2307,6 @@ private:
                         oneLit->literal->kind = Literal::Kind::Number;
                         oneLit->literal->value = "1";
                         addExpr->binary.rhs = std::move(oneLit);
-
                         incAssign->assign.rhs = std::move(addExpr);
 
                         auto incStmt = std::make_unique<Stmt>();
@@ -2326,12 +2316,27 @@ private:
 
                         whileStmt->while_stmt.body = std::move(bodyBlock);
                         expandedDecls.push_back(std::move(whileStmt));
+
                     } else {
-                        // VarDecl standar biasa...
+                        // VarDecl standar dengan init biasa
                         if (it.init) {
                             lowerExpr(it.init.get());
                             collectAndLowerCoalesceInExpr(it.init.get(), prefix);
                             lowerConstructorCallInInit(it.name, it.init.get());
+
+                            std::string ctorStruct;
+                            if (isConstructCallExpr(it.init.get(), ctorStruct)) {
+                                auto callStmt = std::make_unique<Stmt>();
+                                callStmt->kind = Stmt::Kind::ExprStmt;
+                                callStmt->expr_stmt = std::move(it.init);
+                                suffixCtorCalls.push_back(std::move(callStmt));
+                            }
+                        }
+                        for (auto& a : it.args) {
+                            if (a) {
+                                lowerExpr(a.get());
+                                collectAndLowerCoalesceInExpr(a.get(), prefix);
+                            }
                         }
                     }
                 }
@@ -2341,6 +2346,18 @@ private:
                     blk->kind = Stmt::Kind::Block;
                     for (auto& d : expandedDecls) {
                         blk->block.stmts.push_back(std::move(d));
+                    }
+                    *stmt = std::move(*blk);
+                } else if (!prefix.empty() || !suffixCtorCalls.empty()) {
+                    auto blk = std::make_unique<Stmt>();
+                    blk->kind = Stmt::Kind::Block;
+                    for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                    auto declStmt = std::make_unique<Stmt>();
+                    declStmt->kind = Stmt::Kind::VarDecl;
+                    declStmt->var_decl = std::move(stmt->var_decl);
+                    blk->block.stmts.push_back(std::move(declStmt));
+                    for (auto& cStmt : suffixCtorCalls) {
+                        blk->block.stmts.push_back(std::move(cStmt));
                     }
                     *stmt = std::move(*blk);
                 }
