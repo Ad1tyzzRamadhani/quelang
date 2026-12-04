@@ -30,7 +30,7 @@ public:
         out_ << "extern def ptr __qalloc(i32)\n";
         out_ << "extern def void __qfree(ptr)\n";
         out_ << "extern def void __qwipe(ptr,i32)\n";
-        out_ << "extern def void __qalloc_array(i32, i32)\n";
+        out_ << "extern def ptr __qalloc_array(i32, i32)\n";
         //out_ << "extern def void __panic(ptr)\n";
         }
 
