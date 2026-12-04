@@ -973,36 +973,38 @@ private:
 
             *expr = std::move(*castExpr);
         } else {
-            // --- ALOKASI ARRAY OF POINTERS (`new [dim]T`) ---
-            // Memesan wadah pointer utama: sizeof(ptr) * dim, di-cast ke T**
-            size_t ptrSize = 8; // Ukuran pointer (sizeof(ptr))
+            // --- ALOKASI ARRAY MENGGUNAKAN __qalloc_array ---
+            // 1. Ambil ukuran tipe dasar elemen (misal: sizeof(int) = 4)
+            auto targetTypeObj = std::make_unique<Type>();
+            targetTypeObj->base = std::make_unique<QualifiedName>();
+            targetTypeObj->base->parts = {typeName.empty() ? "ptr" : typeName};
+            size_t baseSize = sizeofType(targetTypeObj.get());
 
-            auto callAlloc = std::make_unique<Expr>();
-            callAlloc->kind = Expr::Kind::Postfix;
-            callAlloc->postfix.base = makeIdentExpr("__qalloc", false);
+            // 2. Buat pemanggilan fungsi: __qalloc_array(dim, baseSize)
+            auto callAllocArray = std::make_unique<Expr>();
+            callAllocArray->kind = Expr::Kind::Postfix;
+            callAllocArray->postfix.base = makeIdentExpr("__qalloc_array", false);
 
             Expr::PostfixOp callOp;
             callOp.kind = Expr::PostfixOp::Kind::Call;
 
+            // Argumen 1: Jumlah dimensi / elemen (misal: 3 dari [3])
+            callOp.args.push_back(cloneExpr(expr->new_expr.array_dims[0].get()));
+
+            // Argumen 2: Ukuran byte per elemen
             auto sizeLit = std::make_unique<Expr>();
             sizeLit->kind = Expr::Kind::Literal;
             sizeLit->literal = std::make_unique<Literal>();
             sizeLit->literal->kind = Literal::Kind::Number;
-            sizeLit->literal->value = std::to_string(ptrSize);
+            sizeLit->literal->value = std::to_string(baseSize);
+            callOp.args.push_back(std::move(sizeLit));
 
-            auto binExpr = std::make_unique<Expr>();
-            binExpr->kind = Expr::Kind::Binary;
-            binExpr->binary.op = BinaryOp::Mul;
-            binExpr->binary.lhs = std::move(sizeLit);
-            binExpr->binary.rhs = cloneExpr(expr->new_expr.array_dims[0].get());
+            callAllocArray->postfix.ops.push_back(std::move(callOp));
 
-            callOp.args.push_back(std::move(binExpr));
-            callAlloc->postfix.ops.push_back(std::move(callOp));
-
-            // Cast ke T** (Array of Pointers)
+            // 3. Cast hasilnya ke T** (Array of Pointers)
             auto castExpr = std::make_unique<Expr>();
             castExpr->kind = Expr::Kind::Cast;
-            castExpr->cast.base = std::move(callAlloc);
+            castExpr->cast.base = std::move(callAllocArray);
             
             auto targetType = std::make_unique<Type>();
             targetType->base = std::make_unique<QualifiedName>();
