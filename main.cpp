@@ -22,6 +22,8 @@
 
 namespace fs = std::filesystem;
 
+bool nostd = false;
+
 namespace {
 
 bool hasEnding(const std::string& fullString, const std::string& ending) {
@@ -174,6 +176,8 @@ int main(int argc, char* argv[]) {
                 return 0;
             } else if (arg == "-warning") {
                 show_warnings = true;
+            } else if (arg == "-nostd") {
+                nostd = true;
             } else if (arg == "--debug" || arg == "-v") {
                 debug = true;
             } else if (arg == "-cru" || arg == "-cr") {
