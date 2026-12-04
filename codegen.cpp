@@ -295,19 +295,6 @@ private:
         return "i32"; // Fallback aman terakhir
     }
 
-
-    if (expr->kind == Expr::Kind::Unary && expr->unary.op == UnaryOp::Ref) {
-        return getExprType(expr->unary.expr.get());
-    }
-
-    if (expr->kind == Expr::Kind::Cast && expr->cast.target) {
-        return getElementType(expr->cast.target.get());
-    }
-
-    return "i8";
-}
-
-
     std::string getElementType(Type* type) {
         if (!type) return "i32";
         if (type->is_array) {
