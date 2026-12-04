@@ -210,63 +210,91 @@ private:
         return "i32";
     }
 
+    std::string getBaseTypeOfPointer(const std::string& typeStr) {
+        // Jika berupa array [N]T, kembalikan T
+        if (typeStr.rfind("[", 0) == 0) {
+            size_t closeBracket = typeStr.find("]");
+            if (closeBracket != std::string::npos) {
+                return typeStr.substr(closeBracket + 1);
+            }
+        }
+        
+        // Jika tipenya adalah pointer bertingkat atau struct pointer, 
+        // sesuaikan dengan representasi tipe di compiler kamu.
+        // Contoh: jika "Data*", kembalikan "Data". Jika "ptr", kembalikan tipe umum atau "i32".
+        if (typeStr == "ptr") {
+            return "i32"; // Atau sesuaikan dengan tipe generik yang diinginkan
+        }
+        
+        return typeStr;
+    }
 
     std::string getPointeeType(Expr* expr) {
-    if (!expr) return "i32";
+        if (!expr) return "i32";
 
-    if (expr->kind == Expr::Kind::Ident && expr->ident && !expr->ident->parts.empty()) {
-        std::string name = expr->ident->parts.back();
-        if (symbolElementTypes_.count(name)) return symbolElementTypes_[name];
-        if (paramElementTypes_.count(name)) return paramElementTypes_[name];
-    }
-    if (expr->kind == Expr::Kind::Group && expr->group.expr) {
-        return getPointeeType(expr->group.expr.get());
-    }
-
-    if (expr->kind == Expr::Kind::Postfix) {
-        std::string currentType = getExprType(expr->postfix.base.get());
-        std::string lastElemType = "i8";
-        if (expr->postfix.base && expr->postfix.base->kind == Expr::Kind::Ident &&
-            expr->postfix.base->ident && !expr->postfix.base->ident->parts.empty()) {
-            std::string baseName = expr->postfix.base->ident->parts.back();
-            if (symbolElementTypes_.count(baseName)) lastElemType = symbolElementTypes_[baseName];
-            else if (paramElementTypes_.count(baseName)) lastElemType = paramElementTypes_[baseName];
-        }
-
-        for (const auto& op : expr->postfix.ops) {
-            if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
-                op.kind == Expr::PostfixOp::Kind::Arrow ||
-                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
-                if (structDefinitions_.count(currentType)) {
-                    for (const auto& f : structDefinitions_[currentType].fields) {
-                        if (f.name == op.name) {
-                            currentType = f.type;
-                            lastElemType = f.elementType;
-                            break;
-                        }
-                    }
-                }
-                        
-             
+        // 1. Cek dari Identitas Variabel (Symbol / Parameter)
+        if (expr->kind == Expr::Kind::Ident && expr->ident && !expr->ident->parts.empty()) {
+            std::string name = expr->ident->parts.back();
+            if (symbolElementTypes_.count(name)) return symbolElementTypes_[name];
+            if (paramElementTypes_.count(name)) return paramElementTypes_[name];
             
-             } else if (op.kind == Expr::PostfixOp::Kind::Index) {
-                if (currentType.rfind("[", 0) == 0) {
-                    size_t closeBracket = currentType.find("]");
-                    if (closeBracket != std::string::npos) {
-                        std::string elem = currentType.substr(closeBracket + 1);
-                        if (elem == "ptr") {
-                            currentType = "ptr";
-                            lastElemType = "ptr";
-                            continue;
+            if (symbolTypes_.count(name)) {
+                std::string t = symbolTypes_[name];
+                // Jika tipe dasarnya adalah pointer bertingkat (misal T**), kembalikan tipe elemen dasarnya (T*)
+                return getBaseTypeOfPointer(t);
+            }
+            if (paramTypes_.count(name)) {
+                std::string t = paramTypes_[name];
+                return getBaseTypeOfPointer(t);
+            }
+        }
+        
+        if (expr->kind == Expr::Kind::Group && expr->group.expr) {
+            return getPointeeType(expr->group.expr.get());
+        }
+
+        // 2. Cek dari Operasi Postfix (seperti arr[0])
+        if (expr->kind == Expr::Kind::Postfix) {
+            std::string baseType = getExprType(expr->postfix.base.get());
+            std::string currentType = baseType;
+            
+            for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
+                const auto& op = expr->postfix.ops[i];
+                if (op.kind == Expr::PostfixOp::Kind::Index) {
+                    // Jika ini adalah indeks terakhir sebelum dereferensi (*arr[0]),
+                    // maka tipe yang dikembalikan adalah tipe isi dari array tersebut (mengupas satu level pointer/array)
+                    if (i + 1 == expr->postfix.ops.size()) {
+                        return getBaseTypeOfPointer(currentType);
+                    }
+                    currentType = getBaseTypeOfPointer(currentType);
+                } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                           op.kind == Expr::PostfixOp::Kind::Arrow ||
+                           op.kind == Expr::PostfixOp::Kind::SafeArrow) {
+                    if (structDefinitions_.count(currentType)) {
+                        for (const auto& f : structDefinitions_[currentType].fields) {
+                            if (f.name == op.name) {
+                                currentType = f.type;
+                                break;
+                            }
                         }
                     }
                 }
-                currentType = lastElemType;
             }
-
+            
+            return getBaseTypeOfPointer(currentType);
         }
-        return lastElemType;
+
+        if (expr->kind == Expr::Kind::Unary && expr->unary.op == UnaryOp::Ref) {
+            return getExprType(expr->unary.expr.get());
+        }
+
+        if (expr->kind == Expr::Kind::Cast && expr->cast.target) {
+            return getElementType(expr->cast.target.get());
+        }
+
+        return "i32"; // Fallback aman terakhir
     }
+
 
     if (expr->kind == Expr::Kind::Unary && expr->unary.op == UnaryOp::Ref) {
         return getExprType(expr->unary.expr.get());
