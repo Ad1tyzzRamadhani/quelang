@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <stdexcept>
 
+bool nostd = false;
+
 class QuelangToCruCodegen {
 public:
     std::string generate(FileProgram* program) {
