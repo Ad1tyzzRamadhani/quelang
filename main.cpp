@@ -22,8 +22,6 @@
 
 namespace fs = std::filesystem;
 
-bool nostd = false;
-
 namespace {
 
 bool hasEnding(const std::string& fullString, const std::string& ending) {
