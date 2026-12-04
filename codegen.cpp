@@ -24,13 +24,13 @@ public:
         functionReturnTypes_["__qalloc"] = "ptr";
         functionReturnTypes_["__qfree"] = "void";
         functionReturnTypes_["__qwipe"] = "void";
-
+        functionReturnTypes_["__qalloc_array"] = "ptr";
         
         out_ << "extern def void __panic(ptr)\n";
         out_ << "extern def ptr __qalloc(i32)\n";
         out_ << "extern def void __qfree(ptr)\n";
         out_ << "extern def void __qwipe(ptr,i32)\n";
-        //out_ << "extern def void __panic(ptr)\n";
+        out_ << "extern def void __qalloc_array(i32, i32)\n";
         //out_ << "extern def void __panic(ptr)\n";
         }
 
