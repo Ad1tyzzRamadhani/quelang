@@ -93,14 +93,16 @@ void printUsage(const char* progName) {
               << "  --debug, -v       Show verbose debug logs and keep temp IR files\n";
 }
 
+// Ubah signature fungsi agar menerima penampung file .o hasil import*
 bool compileSingleQToCro(const std::string& qFile,
                          const std::string& croOutputFile,
                          bool showWarnings,
-                         bool debug) {
+                         bool debug,
+                         std::vector<std::string>& importedObjs) {
     if (debug) {
         std::cerr << "[DEBUG][FRONTEND] Preprocessing: " << qFile << "\n";
     }
-    std::string rawprogram = preprocess(qFile);
+    std::string rawprogram = preprocess(qFile, importedObjs);
 
     Lexer lex(rawprogram);
     std::vector<Token> tokens = lex.tokenize();
@@ -128,8 +130,6 @@ bool compileSingleQToCro(const std::string& qFile,
             if (showWarnings) {
                 std::cerr << "[WARNING] " << loc << diagnostic.message << "\n";
             }
-        } else if (showWarnings) {
-            std::cerr << loc << diagnostic.message << "\n";
         }
     }
 
@@ -266,6 +266,7 @@ int main(int argc, char* argv[]) {
         }
 
         std::vector<std::string> generatedCroFiles;
+        std::vector<std::string> allImportedObjectFiles;
 
         for (std::size_t i = 0; i < qFiles.size(); ++i) {
             const std::string& qFile = qFiles[i];
@@ -287,6 +288,14 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             generatedCroFiles.push_back(targetCro);
+            for (const auto& obj : fileImportedObjs) {
+                allImportedObjectFiles.push_back(obj);
+            }
+        }
+
+        auto mergeObjects = oFiles;
+        for (const auto& obj : allImportedObjectFiles) {
+            mergeObjects.push_back(obj);
         }
 
         if (compile_only_obj) {
