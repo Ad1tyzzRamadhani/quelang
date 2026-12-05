@@ -28,7 +28,7 @@ std::string readFile(const fs::path& path) {
     return buffer.str();
 }
 
-std::string shellQuote(const std::string& s) {
+std::string shellsQuote(const std::string& s) {
     std::string quoted = "'";
     for (char c : s) {
         if (c == '\'') {
