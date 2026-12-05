@@ -58,9 +58,6 @@ std::string loadLibPath(const fs::path& configPath = "config.crof") {
 }
 
 std::string processFile(
-// ... (fungsi readFile, loadLibPath, dll. tetap sama)
-
-inline std::string processFile(
     const fs::path& filePath,
     std::unordered_set<std::string>& loadedFiles
 ) {
