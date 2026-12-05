@@ -1997,7 +1997,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                           << " | varReg='" << varReg << "'"
                           << " | varType='" << varType << "'"
                           << " | opsCount=" << expr->postfix.ops.size() << "\n";*/
-                if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident && unwrappedBase->ident) {
+                /*if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident && unwrappedBase->ident) {
                     std::cerr << "    ident parts: ";
                     for (const auto& p : unwrappedBase->ident->parts) {
                         std::cerr << "[" << p << "] ";
@@ -2008,7 +2008,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                     const auto& o = expr->postfix.ops[idx];
                     std::cerr << "    op[" << idx << "] kind=" << static_cast<int>(o.kind)
                               << " name='" << o.name << "' args=" << o.args.size() << "\n";
-                }
+                }*/
 
 
                 if (currentType == "ptr" && !expr->postfix.ops.empty() &&
