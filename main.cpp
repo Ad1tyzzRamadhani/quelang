@@ -22,7 +22,7 @@
 
 namespace fs = std::filesystem;
 
-namespace MAIN{
+namespace {
 
 class TempFileCleaner {
     std::vector<std::string> files;
