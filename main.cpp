@@ -24,7 +24,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Kelas RAII untuk membersihkan file sampah otomatis (baik .cro maupun .o sementara)
 class TempFileCleaner {
     std::vector<std::string> files;
     bool keep;
@@ -93,7 +92,6 @@ void printUsage(const char* progName) {
               << "  --debug, -v       Show verbose debug logs and keep temp IR files\n";
 }
 
-// Ubah signature fungsi agar menerima penampung file .o hasil import*
 bool compileSingleQToCro(const std::string& qFile,
                          const std::string& croOutputFile,
                          bool showWarnings,
@@ -246,7 +244,6 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Inisialisasi pembersih file otomatis berdasarkan flag debug
         TempFileCleaner cleaner(debug);
 
         if (qFiles.empty()) {
@@ -276,15 +273,16 @@ int main(int argc, char* argv[]) {
                 targetCro = cro_output_file;
             } else if (!cro_output_file.empty() && qFiles.size() > 1) {
                 targetCro = stripExtension(cro_output_file) + "_" + std::to_string(i) + ".cro";
-                cleaner.add(targetCro); // Daftarkan ke pembersih
+                cleaner.add(targetCro);
             } else if (!binary_output_file.empty() || compile_only_obj) {
                 targetCro = fs::path(qFile).stem().string() + "_" + std::to_string(i) + ".cro";
-                cleaner.add(targetCro); // Daftarkan ke pembersih
+                cleaner.add(targetCro);
             } else {
                 targetCro = stripExtension(qFile) + ".cro";
             }
 
-            if (!compileSingleQToCro(qFile, targetCro, show_warnings, debug)) {
+            std::vector<std::string> fileImportedObjs;
+            if (!compileSingleQToCro(qFile, targetCro, show_warnings, debug, fileImportedObjs)) {
                 return 1;
             }
             generatedCroFiles.push_back(targetCro);
@@ -311,7 +309,7 @@ int main(int argc, char* argv[]) {
             for (const auto& cro : generatedCroFiles) {
                 cruCmd += " " + shellQuote(cro);
             }
-            for (const auto& obj : oFiles) {
+            for (const auto& obj : mergeObjects) {
                 cruCmd += " " + shellQuote(obj);
             }
             cruCmd += " -o " + shellQuote(object_output_file);
@@ -323,7 +321,6 @@ int main(int argc, char* argv[]) {
 
             std::cout << "[SUCCESS] Compiled object file via ./cru: " << object_output_file << "\n";
         } else if (!binary_output_file.empty()) {
-            // Jika multi-file kompilasi ke binary, asumsikan cru membuat file objek perantara _i.o yang perlu dibersihkan
             for (std::size_t i = 0; i < qFiles.size(); ++i) {
                 std::string tempObjName = fs::path(qFiles[i]).stem().string() + "_" + std::to_string(i) + ".o";
                 cleaner.add(tempObjName);
@@ -333,7 +330,7 @@ int main(int argc, char* argv[]) {
             for (const auto& cro : generatedCroFiles) {
                 cruCmd += " " + shellQuote(cro);
             }
-            for (const auto& obj : oFiles) {
+            for (const auto& obj : mergeObjects) {
                 cruCmd += " " + shellQuote(obj);
             }
             cruCmd += " -o " + shellQuote(binary_output_file);
