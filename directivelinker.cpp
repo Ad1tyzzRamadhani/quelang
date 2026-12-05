@@ -10,6 +10,14 @@
 namespace fs = std::filesystem;
 inline std::vector<std::string> discoveredObjectFiles;
 
+inline bool hasEnding(const std::string& fullString, const std::string& ending) {
+    if (fullString.length() < ending.length()) {
+        return false;
+    }
+    return fullString.compare(fullString.length() - ending.length(), ending.length(), ending) == 0;
+}
+
+
 std::string readFile(const fs::path& path) {
     std::ifstream file(path);
     if (!file) {
