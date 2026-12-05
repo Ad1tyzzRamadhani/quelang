@@ -28,6 +28,19 @@ std::string readFile(const fs::path& path) {
     return buffer.str();
 }
 
+std::string shellQuote(const std::string& s) {
+    std::string quoted = "'";
+    for (char c : s) {
+        if (c == '\'') {
+            quoted += "'\\''";
+        } else {
+            quoted += c;
+        }
+    }
+    quoted += "'";
+    return quoted;
+}
+
 void writeFile(const fs::path& path, const std::string& content) {
     std::ofstream file(path);
     if (!file) {
@@ -91,7 +104,7 @@ std::string processFile(
             std::string libPath = loadLibPath();
 
             fs::path asmPath;
-            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hasEnding(target, ".s")) {
+            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hassEnding(target, ".s")) {
                 asmPath = target;
             } else {
                 if (libPath.empty()) {
