@@ -10,7 +10,7 @@
 namespace fs = std::filesystem;
 inline std::vector<std::string> discoveredObjectFiles;
 
-inline bool hasEnding(const std::string& fullString, const std::string& ending) {
+inline bool hassEnding(const std::string& fullString, const std::string& ending) {
     if (fullString.length() < ending.length()) {
         return false;
     }
@@ -86,7 +86,7 @@ std::string processFile(
             std::string libPath = loadLibPath();
 
             fs::path objPath;
-            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hasEnding(target, ".o")) {
+            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hassEnding(target, ".o")) {
                 objPath = target;
             } else {
                 if (libPath.empty()) {
