@@ -58,6 +58,9 @@ std::string loadLibPath(const fs::path& configPath = "config.crof") {
 }
 
 std::string processFile(
+// ... (fungsi readFile, loadLibPath, dll. tetap sama)
+
+inline std::string processFile(
     const fs::path& filePath,
     std::unordered_set<std::string>& loadedFiles
 ) {
@@ -73,7 +76,12 @@ std::string processFile(
     std::string result;
     std::string code;
 
+    // Regex untuk import* (.o langsung)
     static const std::regex importStarRegex(R"(import\*\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
+    
+    // Regex baru untuk import(asm) (.s assembly)
+    static const std::regex importAsmRegex(R"(import\(asm\)\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
+
     static const std::regex loadQuoted(R"(import\s+["']([^"']+)["'])");
     static const std::regex loadBracket(R"(import\s+(?:\[)?([a-zA-Z_][a-zA-Z0-9_]*)\]?)");
 
@@ -81,12 +89,52 @@ std::string processFile(
         std::smatch match;
         fs::path depPath;
 
-        if (std::regex_search(line, match, importStarRegex)) {
+        if (std::regex_search(line, match, importAsmRegex)) {
+            std::string target = match[1].matched ? match[1].str() : match[2].str();
+            std::string libPath = loadLibPath();
+
+            fs::path asmPath;
+            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hasEnding(target, ".s")) {
+                asmPath = target;
+            } else {
+                if (libPath.empty()) {
+                    throw std::runtime_error("libpath not found in config.crof for import(asm) " + target);
+                }
+                asmPath = fs::path(libPath) / (target + ".s");
+            }
+
+            if (!fs::exists(asmPath)) {
+                throw std::runtime_error("Assembly source file not found for import(asm): " + asmPath.string());
+            }
+
+            // Tentukan jalur file .o hasil keluaran kompilasi assembly
+            fs::path objPath = asmPath;
+            objPath.replace_extension(".o");
+
+            // Jalankan assembler sistem secara otomatis (coba 'as' dulu, jika gagal fallback ke 'gcc -c')
+            std::string assembleCmd = "as " + shellQuote(asmPath.string()) + " -o " + shellQuote(objPath.string());
+            int status = std::system(assembleCmd.c_str());
+            if (status != 0) {
+                assembleCmd = "gcc -c " + shellQuote(asmPath.string()) + " -o " + shellQuote(objPath.string());
+                status = std::system(assembleCmd.c_str());
+                if (status != 0) {
+                    throw std::runtime_error("Failed to assemble " + asmPath.string() + " into object file.");
+                }
+            }
+
+            // Masukkan file .o yang baru saja dibuat ke daftar otomatis untuk di-link
+            discoveredObjectFiles.push_back(fs::absolute(objPath).string());
+            
+            // Tambahkan juga ke TempFileCleaner jika ingin file .o hasil rakitan asm ini ikut dibersihkan saat bukan mode debug
+            // (Opsional, tergantung apakah kamu ingin file .o di libpath dipertahankan atau dihapus)
+            continue; // Jangan cetak baris import(asm) ke IR .cro
+        }
+        else if (std::regex_search(line, match, importStarRegex)) {
             std::string target = match[1].matched ? match[1].str() : match[2].str();
             std::string libPath = loadLibPath();
 
             fs::path objPath;
-            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hassEnding(target, ".o")) {
+            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hasEnding(target, ".o")) {
                 objPath = target;
             } else {
                 if (libPath.empty()) {
@@ -99,9 +147,8 @@ std::string processFile(
                 throw std::runtime_error("Object file not found for import*: " + objPath.string());
             }
 
-            // Masukkan ke daftar file .o yang otomatis harus di-link
             discoveredObjectFiles.push_back(fs::absolute(objPath).string());
-            continue; // Jangan masukkan baris import* ke kode sumber AST
+            continue;
         }
         else if (std::regex_search(line, match, loadQuoted)) {
             depPath = match[1].str();
@@ -128,6 +175,7 @@ std::string processFile(
     result += code;
     return result;
 }
+
 
 std::string preprocess(const fs::path& entryFile, std::vector<std::string>& outObjFiles) {
     discoveredObjectFiles.clear();
