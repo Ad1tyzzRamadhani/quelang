@@ -21,11 +21,11 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
         stmt->column_start = ifTok.column;
 
 
-        //consume(TokenType::LPAREN, "expected '(' after if keyword");
+        consume(TokenType::LPAREN, "expected '(' after if keyword");
 
         stmt->if_stmt.cond = parseExpr();
 
-        //consume(TokenType::RPAREN, "expected ')' after if condition");
+        consume(TokenType::RPAREN, "expected ')' after if condition");
 
         stmt->if_stmt.then_block = parseStmt();
 
