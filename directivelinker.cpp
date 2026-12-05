@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 namespace fs = std::filesystem;
+inline std::vector<std::string> discoveredObjectFiles;
 
 std::string readFile(const fs::path& path) {
     std::ifstream file(path);
@@ -64,6 +65,7 @@ std::string processFile(
     std::string result;
     std::string code;
 
+    static const std::regex importStarRegex(R"(import\*\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
     static const std::regex loadQuoted(R"(import\s+["']([^"']+)["'])");
     static const std::regex loadBracket(R"(import\s+(?:\[)?([a-zA-Z_][a-zA-Z0-9_]*)\]?)");
 
@@ -71,7 +73,29 @@ std::string processFile(
         std::smatch match;
         fs::path depPath;
 
-        if (std::regex_search(line, match, loadQuoted)) {
+        if (std::regex_search(line, match, importStarRegex)) {
+            std::string target = match[1].matched ? match[1].str() : match[2].str();
+            std::string libPath = loadLibPath();
+
+            fs::path objPath;
+            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hasEnding(target, ".o")) {
+                objPath = target;
+            } else {
+                if (libPath.empty()) {
+                    throw std::runtime_error("libpath not found in config.crof for import* " + target);
+                }
+                objPath = fs::path(libPath) / (target + ".o");
+            }
+
+            if (!fs::exists(objPath)) {
+                throw std::runtime_error("Object file not found for import*: " + objPath.string());
+            }
+
+            // Masukkan ke daftar file .o yang otomatis harus di-link
+            discoveredObjectFiles.push_back(fs::absolute(objPath).string());
+            continue; // Jangan masukkan baris import* ke kode sumber AST
+        }
+        else if (std::regex_search(line, match, loadQuoted)) {
             depPath = match[1].str();
         }
         else if (std::regex_search(line, match, loadBracket)) {
@@ -98,6 +122,7 @@ std::string processFile(
 }
 
 std::string preprocess(const fs::path& entryFile) {
+    discoveredObjectFiles.clear();
     std::unordered_set<std::string> loadedFiles;
     return processFile(entryFile, loadedFiles);
 }
