@@ -2040,9 +2040,9 @@ void emitGlobalVar(VarDecl* varDecl) {
                         
                         for (size_t a = 0; a < op.args.size(); ++a) {
                             std::string emittedArg = emitExpr(op.args[a].get());
-                            std::cerr << "    [ARG " << a << "] kind="
+                            /*std::cerr << "    [ARG " << a << "] kind="
                                       << (op.args[a] ? static_cast<int>(op.args[a]->kind) : -1)
-                                      << " -> '" << emittedArg << "'\n";
+                                      << " -> '" << emittedArg << "'\n";*/
                             argVals.push_back(emittedArg);
                         }
 
