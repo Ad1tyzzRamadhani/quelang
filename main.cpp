@@ -24,6 +24,23 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Kelas RAII untuk membersihkan file sampah otomatis (baik .cro maupun .o sementara)
+class TempFileCleaner {
+    std::vector<std::string> files;
+    bool keep;
+public:
+    TempFileCleaner(bool keepDebug) : keep(keepDebug) {}
+    void add(const std::string& path) { files.push_back(path); }
+    ~TempFileCleaner() {
+        if (!keep) {
+            for (const auto& file : files) {
+                std::error_code ec;
+                fs::remove(file, ec);
+            }
+        }
+    }
+};
+
 bool hasEnding(const std::string& fullString, const std::string& ending) {
     if (fullString.length() < ending.length()) {
         return false;
@@ -229,6 +246,9 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        // Inisialisasi pembersih file otomatis berdasarkan flag debug
+        TempFileCleaner cleaner(debug);
+
         if (qFiles.empty()) {
             std::cerr << "[ERROR][CLI] At least one '.q' source file is required.\n";
             printUsage(argv[0]);
@@ -240,14 +260,12 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        // Default IR output ke a.cro bila tidak ada -cru, -c, maupun -o
         if (cro_output_file.empty() && !compile_only_obj && binary_output_file.empty() &&
             qFiles.size() == 1 && oFiles.empty()) {
             cro_output_file = "a.cro";
         }
 
         std::vector<std::string> generatedCroFiles;
-        std::vector<std::string> tempCroFiles;
 
         for (std::size_t i = 0; i < qFiles.size(); ++i) {
             const std::string& qFile = qFiles[i];
@@ -257,10 +275,10 @@ int main(int argc, char* argv[]) {
                 targetCro = cro_output_file;
             } else if (!cro_output_file.empty() && qFiles.size() > 1) {
                 targetCro = stripExtension(cro_output_file) + "_" + std::to_string(i) + ".cro";
-                tempCroFiles.push_back(targetCro);
+                cleaner.add(targetCro); // Daftarkan ke pembersih
             } else if (!binary_output_file.empty() || compile_only_obj) {
                 targetCro = fs::path(qFile).stem().string() + "_" + std::to_string(i) + ".cro";
-                tempCroFiles.push_back(targetCro);
+                cleaner.add(targetCro); // Daftarkan ke pembersih
             } else {
                 targetCro = stripExtension(qFile) + ".cro";
             }
@@ -290,19 +308,18 @@ int main(int argc, char* argv[]) {
             cruCmd += " -o " + shellQuote(object_output_file);
 
             int rc = runCommand(cruCmd, debug, "CRU-OBJ");
-            if (!debug) {
-                for (const auto& tmp : tempCroFiles) {
-                    std::error_code ec;
-                    fs::remove(tmp, ec);
-                }
-            }
-
             if (rc != 0) {
                 return 1;
             }
 
             std::cout << "[SUCCESS] Compiled object file via ./cru: " << object_output_file << "\n";
         } else if (!binary_output_file.empty()) {
+            // Jika multi-file kompilasi ke binary, asumsikan cru membuat file objek perantara _i.o yang perlu dibersihkan
+            for (std::size_t i = 0; i < qFiles.size(); ++i) {
+                std::string tempObjName = fs::path(qFiles[i]).stem().string() + "_" + std::to_string(i) + ".o";
+                cleaner.add(tempObjName);
+            }
+
             std::string cruCmd = "./cru";
             for (const auto& cro : generatedCroFiles) {
                 cruCmd += " " + shellQuote(cro);
@@ -313,13 +330,6 @@ int main(int argc, char* argv[]) {
             cruCmd += " -o " + shellQuote(binary_output_file);
 
             int rc = runCommand(cruCmd, debug, "CRU-LINK");
-            if (!debug) {
-                for (const auto& tmp : tempCroFiles) {
-                    std::error_code ec;
-                    fs::remove(tmp, ec);
-                }
-            }
-
             if (rc != 0) {
                 return 1;
             }
@@ -334,10 +344,7 @@ int main(int argc, char* argv[]) {
             for (const auto& cro : generatedCroFiles) {
                 std::ifstream in(cro);
                 merged << in.rdbuf() << "\n";
-                if (!debug) {
-                    std::error_code ec;
-                    fs::remove(cro, ec);
-                }
+                cleaner.add(cro);
             }
             std::cout << "[CRU] Merged IR written to " << cro_output_file << "\n";
         }
