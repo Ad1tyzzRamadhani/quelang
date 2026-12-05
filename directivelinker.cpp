@@ -122,10 +122,10 @@ std::string processFile(
             objPath.replace_extension(".o");
 
             // Jalankan assembler sistem secara otomatis (coba 'as' dulu, jika gagal fallback ke 'gcc -c')
-            std::string assembleCmd = "as " + shellQuote(asmPath.string()) + " -o " + shellQuote(objPath.string());
+            std::string assembleCmd = "as " + shellsQuote(asmPath.string()) + " -o " + shellsQuote(objPath.string());
             int status = std::system(assembleCmd.c_str());
             if (status != 0) {
-                assembleCmd = "gcc -c " + shellQuote(asmPath.string()) + " -o " + shellQuote(objPath.string());
+                assembleCmd = "gcc -c " + shellsQuote(asmPath.string()) + " -o " + shellsQuote(objPath.string());
                 status = std::system(assembleCmd.c_str());
                 if (status != 0) {
                     throw std::runtime_error("Failed to assemble " + asmPath.string() + " into object file.");
@@ -144,7 +144,7 @@ std::string processFile(
             std::string libPath = loadLibPath();
 
             fs::path objPath;
-            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hasEnding(target, ".o")) {
+            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hassEnding(target, ".o")) {
                 objPath = target;
             } else {
                 if (libPath.empty()) {
