@@ -1083,6 +1083,11 @@ private:
     void lowerDropStmt(Stmt* stmt) {
         if (!stmt || stmt->kind != Stmt::Kind::Drop) return;
 
+        std::string targetVarName = "";
+        if (stmt->drop_stmt.expr && stmt->drop_stmt.expr->kind == Expr::Kind::Ident &&
+            stmt->drop_stmt.expr->ident && !stmt->drop_stmt.expr->ident->parts.empty()) {
+            targetVarName = stmt->drop_stmt.expr->ident->parts.back();
+        }
         // Buat salinan ekspresi (misal: 'i') untuk dipakai di free, wipe, dan assignment null
         auto targetExpr1 = cloneExpr(stmt->drop_stmt.expr.get());
         auto targetExpr2 = cloneExpr(stmt->drop_stmt.expr.get());
@@ -1090,12 +1095,13 @@ private:
 
         lowerExpr(stmt->drop_stmt.expr.get());
         // Di dalam lowerDropStmt, sebelum memanggil __qfree:
-std::string stType = inferExprStructType(stmt->drop_stmt.expr.get());
-if (!stType.empty() && struct_has_dtor_.count(stType)) {
-    // Sisipkan pemanggilan _destruct(&expr)
-    auto dtorCall = makeDestructCallStmt(..., stType); // sesuaikan dengan ekspresi target
-    blockStmt->block.stmts.push_back(std::move(dtorCall));
-}
+        // Cek apakah struct ini memiliki destructor
+        std::string stType = inferExprStructType(stmt->drop_stmt.expr.get());
+        if (!stType.empty() && struct_has_dtor_.count(stType) && !targetVarName.empty()) {
+            // Panggil destructor sebelum memori dilepaskan
+            auto dtorCall = makeDestructCallStmt(targetVarName, stType);
+            blockStmt->block.stmts.push_back(std::move(dtorCall));
+        }
 
 
         // --- Statement 1: __qfree(expr) ---
