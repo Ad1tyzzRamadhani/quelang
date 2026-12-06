@@ -1106,6 +1106,8 @@ private:
             // Panggil destructor sebelum memori dilepaskan
             auto dtorCall = makeDestructCallStmt(targetVarName, stType);
             blockStmt->block.stmts.push_back(std::move(dtorCall));
+            *stmt = std::move(*blockStmt);
+            return;
         }
 
         // --- Statement 1: __qfree(expr) ---
