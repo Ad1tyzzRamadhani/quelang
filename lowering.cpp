@@ -16,7 +16,14 @@ private:
     int coalesce_counter = 0;
     int label_counter = 0;
     int temp_var_counter = 0;
+    // Tambahan di bagian field private LoweringEngine:
+    std::unordered_map<std::string, bool> struct_has_dtor_;
 
+    struct LocalVarInfo {
+        std::string name;
+        std::string structType;
+    };
+    std::vector<std::vector<LocalVarInfo>> scope_dtor_stack_;
     struct NamespaceContext {
         std::string prefix;
         std::unordered_set<std::string> symbols;
@@ -538,8 +545,54 @@ private:
         if (st->ctor || st->default_ctor) {
             struct_has_ctor_[mangledStructName] = true;
         }
+        if (st->dtor) {
+            struct_has_dtor_[mangledStructName] = true;
+        }
+        if (st->default_ctor) {
+            struct_has_ctor_[mangledStructName] = true; // atau flag khusus default_ctor
+        }
+
         collectStructFields(st, mangledStructName);
     }
+
+    std::unique_ptr<Function> lowerDestructorToFunction(
+        Destructor* dtor,
+        const std::string& mangledStructName
+    ) {
+    if (!dtor) return nullptr;
+
+    auto fn = std::make_unique<Function>();
+    fn->file = dtor->file;
+    fn->line_start = dtor->line_start;
+    fn->column_start = dtor->column_start;
+    fn->line_end = dtor->line_end;
+    fn->column_end = dtor->column_end;
+    fn->visibility = Visibility::Public;
+
+    fn->name = std::make_unique<QualifiedName>();
+    fn->name->parts = {mangledStructName + "_destruct"};
+    fn->name->is_absolute = false;
+
+    fn->return_types = std::make_unique<Type>();
+    fn->return_types->base = std::make_unique<QualifiedName>();
+    fn->return_types->base->parts = {"void"};
+
+    Function::Param thisParam;
+    thisParam.type = makeStructPointerType(mangledStructName);
+    thisParam.name = "this";
+    thisParam.init = nullptr;
+    fn->params.push_back(std::move(thisParam));
+
+    if (dtor->body) {
+        fn->body = std::move(dtor->body);
+    } else {
+        fn->body = std::make_unique<Stmt>();
+        fn->body->kind = Stmt::Kind::Block;
+    }
+
+    return fn;
+}
+
 
 
     void lowerArrowInPostfix(Expr* expr) {
@@ -1036,6 +1089,14 @@ private:
         auto targetExpr3 = cloneExpr(stmt->drop_stmt.expr.get());
 
         lowerExpr(stmt->drop_stmt.expr.get());
+        // Di dalam lowerDropStmt, sebelum memanggil __qfree:
+std::string stType = inferExprStructType(stmt->drop_stmt.expr.get());
+if (!stType.empty() && struct_has_dtor_.count(stType)) {
+    // Sisipkan pemanggilan _destruct(&expr)
+    auto dtorCall = makeDestructCallStmt(..., stType); // sesuaikan dengan ekspresi target
+    blockStmt->block.stmts.push_back(std::move(dtorCall));
+}
+
 
         // --- Statement 1: __qfree(expr) ---
         auto freeCall = std::make_unique<Expr>();
@@ -1714,6 +1775,23 @@ private:
         }
     }
 
+    std::unique_ptr<Stmt> makeDestructCallStmt(const std::string& varName, const std::string& structType) {
+    auto callExpr = std::make_unique<Expr>();
+    callExpr->kind = Expr::Kind::Postfix;
+    callExpr->postfix.base = makeIdentExpr(structType + "_destruct", false);
+
+    Expr::PostfixOp callOp;
+    callOp.kind = Expr::PostfixOp::Kind::Call;
+    callOp.args.push_back(makeRefExpr(varName)); // Kirim &varName sebagai argumen `this`
+    callExpr->postfix.ops.push_back(std::move(callOp));
+
+    auto stmt = std::make_unique<Stmt>();
+    stmt->kind = Stmt::Kind::ExprStmt;
+    stmt->expr_stmt = std::move(callExpr);
+    return stmt;
+}
+
+
     void flattenNodeWithNs(Node* node, std::vector<std::unique_ptr<Node>>& outDecls) {
         if (auto ns = dynamic_cast<NamespaceDecl*>(node)) {
             std::string nsName = (ns->name && !ns->name->parts.empty()) ? ns->name->parts.back() : "anon";
@@ -1832,23 +1910,40 @@ private:
                 }
             }
 
-            if (st->default_ctor) {
-                struct_has_ctor_[mangledStructName] = true;
-                auto defCtorFn = lowerConstructorToFunction(st->default_ctor.get(), mangledStructName);
-                if (defCtorFn) {
-                    resolveTypeNs(defCtorFn->return_types.get());
+            if (st->dtor) {
+                struct_has_dtor_[mangledStructName] = true;
+                auto dtorFn = lowerDestructorToFunction(st->dtor.get(), mangledStructName);
+                if (dtorFn) {
+                    resolveTypeNs(dtorFn->return_types.get());
                     local_scopes_.clear();
                     local_scopes_.push_back({});
-                    for (auto& p : defCtorFn->params) {
+                    for (auto& p : dtorFn->params) {
                         resolveTypeNs(p.type.get());
                         recordVarStructType(p.name, p.type.get());
                         local_scopes_.back().insert(p.name);
                     }
-                    if (defCtorFn->body) resolveStmtNs(defCtorFn->body.get());
-                    local_scopes_.clear();
-                    outDecls.push_back(std::move(defCtorFn));
-                }
-            }
+                    if (dtorFn->body) resolveStmtNs(dtorFn->body.get());
+                        local_scopes_.clear();
+                        outDecls.push_back(std::move(dtorFn));
+                     }
+                  }
+
+if (st->default_ctor) {
+    auto defCtorFn = lowerConstructorToFunction(st->default_ctor.get(), mangledStructName);
+    if (defCtorFn) {
+        resolveTypeNs(defCtorFn->return_types.get());
+        local_scopes_.clear();
+        local_scopes_.push_back({});
+        for (auto& p : defCtorFn->params) {
+            resolveTypeNs(p.type.get());
+            recordVarStructType(p.name, p.type.get());
+            local_scopes_.back().insert(p.name);
+        }
+        if (defCtorFn->body) resolveStmtNs(defCtorFn->body.get());
+        local_scopes_.clear();
+        outDecls.push_back(std::move(defCtorFn));
+    }
+}
         } else if (auto un = dynamic_cast<UnionDef*>(node)) {
             if (un->name && !un->name->parts.empty()) {
                 std::string mUn = qualifyNsName(un->name->parts.back());
