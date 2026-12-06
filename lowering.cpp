@@ -1083,18 +1083,23 @@ private:
     void lowerDropStmt(Stmt* stmt) {
         if (!stmt || stmt->kind != Stmt::Kind::Drop) return;
 
+        // Ambil nama identier jika target drop adalah variabel langsung
         std::string targetVarName = "";
         if (stmt->drop_stmt.expr && stmt->drop_stmt.expr->kind == Expr::Kind::Ident &&
             stmt->drop_stmt.expr->ident && !stmt->drop_stmt.expr->ident->parts.empty()) {
             targetVarName = stmt->drop_stmt.expr->ident->parts.back();
         }
-        // Buat salinan ekspresi (misal: 'i') untuk dipakai di free, wipe, dan assignment null
+
+        // Buat salinan ekspresi untuk free, wipe, dan assignment null
         auto targetExpr1 = cloneExpr(stmt->drop_stmt.expr.get());
         auto targetExpr2 = cloneExpr(stmt->drop_stmt.expr.get());
-        auto targetExpr3 = cloneExpr(stmt->drop_stmt.expr.get());
 
         lowerExpr(stmt->drop_stmt.expr.get());
-        // Di dalam lowerDropStmt, sebelum memanggil __qfree:
+
+        // --- Gabungkan ke dalam Stmt::Block ---
+        auto blockStmt = std::make_unique<Stmt>();
+        blockStmt->kind = Stmt::Kind::Block;
+
         // Cek apakah struct ini memiliki destructor
         std::string stType = inferExprStructType(stmt->drop_stmt.expr.get());
         if (!stType.empty() && struct_has_dtor_.count(stType) && !targetVarName.empty()) {
@@ -1102,7 +1107,6 @@ private:
             auto dtorCall = makeDestructCallStmt(targetVarName, stType);
             blockStmt->block.stmts.push_back(std::move(dtorCall));
         }
-
 
         // --- Statement 1: __qfree(expr) ---
         auto freeCall = std::make_unique<Expr>();
@@ -1117,6 +1121,7 @@ private:
         auto freeStmt = std::make_unique<Stmt>();
         freeStmt->kind = Stmt::Kind::ExprStmt;
         freeStmt->expr_stmt = std::move(freeCall);
+        blockStmt->block.stmts.push_back(std::move(freeStmt));
 
         // --- Statement 2: __qwipe(expr, size) ---
         auto wipeCall = std::make_unique<Expr>();
@@ -1125,20 +1130,21 @@ private:
 
         Expr::PostfixOp wipeCallOp;
         wipeCallOp.kind = Expr::PostfixOp::Kind::Call;
-        wipeCallOp.args.push_back(std::move(targetExpr1)); // Arg 1: pointer
+        wipeCallOp.args.push_back(std::move(targetExpr1));
 
         auto sizeLit = std::make_unique<Expr>();
         sizeLit->kind = Expr::Kind::Literal;
         sizeLit->literal = std::make_unique<Literal>();
         sizeLit->literal->kind = Literal::Kind::Number;
-        sizeLit->literal->value = "8"; // Ukuran default byte (misal 8 byte pointer/struktur)
-        wipeCallOp.args.push_back(std::move(sizeLit));   // Arg 2: ukuran byte
+        sizeLit->literal->value = "8";
+        wipeCallOp.args.push_back(std::move(sizeLit));
 
         wipeCall->postfix.ops.push_back(std::move(wipeCallOp));
 
         auto wipeStmt = std::make_unique<Stmt>();
         wipeStmt->kind = Stmt::Kind::ExprStmt;
         wipeStmt->expr_stmt = std::move(wipeCall);
+        blockStmt->block.stmts.push_back(std::move(wipeStmt));
 
         // --- Statement 3: expr = null ---
         auto assignExpr = std::make_unique<Expr>();
@@ -1150,12 +1156,6 @@ private:
         auto assignStmt = std::make_unique<Stmt>();
         assignStmt->kind = Stmt::Kind::ExprStmt;
         assignStmt->expr_stmt = std::move(assignExpr);
-
-        // --- Gabungkan ketiganya ke dalam Stmt::Block ---
-        auto blockStmt = std::make_unique<Stmt>();
-        blockStmt->kind = Stmt::Kind::Block;
-        blockStmt->block.stmts.push_back(std::move(freeStmt));
-        blockStmt->block.stmts.push_back(std::move(wipeStmt));
         blockStmt->block.stmts.push_back(std::move(assignStmt));
 
         *stmt = std::move(*blockStmt);
