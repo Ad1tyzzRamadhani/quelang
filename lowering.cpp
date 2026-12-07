@@ -631,191 +631,205 @@ private:
         }
     }
 
-void lowerForInStmt(Stmt* stmt) {
-    if (!stmt || stmt->kind != Stmt::Kind::ForIn) return;
+    void lowerForInStmt(Stmt* stmt) {
+        if (!stmt || stmt->kind != Stmt::Kind::ForIn) return;
 
-    // 1. Ekstrak informasi dari ForInStmt
-    bool hasVarType = (stmt->for_in_stmt.var_type != nullptr);
-    std::string varName = stmt->for_in_stmt.var_name;
-    
-    // Buat nama variabel iterator internal yang unik
-    std::string iterVar = "__iter_" + std::to_string(err_var_counter++);
-    std::string limitVar = "__limit_" + std::to_string(err_var_counter++);
-    std::string stepVar = "__step_" + std::to_string(err_var_counter++);
-
-    auto iterableExpr = std::move(stmt->for_in_stmt.iterable);
-    lowerExpr(iterableExpr.get());
-
-    auto desugaredBlock = std::make_unique<Stmt>();
-    desugaredBlock->kind = Stmt::Kind::Block;
-
-    bool isRangeCall = iterableExpr && iterableExpr->kind == Expr::Kind::Postfix &&
-                       iterableExpr->postfix.base && iterableExpr->postfix.base->kind == Expr::Kind::Ident &&
-                       iterableExpr->postfix.base->ident && !iterableExpr->postfix.base->ident->parts.empty() &&
-                       iterableExpr->postfix.base->ident->parts.back() == "range";
-
-    if (isRangeCall && !iterableExpr->postfix.ops.empty()) {
-        auto& callOp = iterableExpr->postfix.ops[0];
+        // 1. Ekstrak informasi yang sinkron dengan ast.hpp
+        bool hasVarType = (stmt->for_in_stmt.var_type != nullptr);
+        std::string varName = stmt->for_in_stmt.var_name;
         
-        std::unique_ptr<Expr> startExpr;
-        std::unique_ptr<Expr> endExpr;
-        std::unique_ptr<Expr> stepExpr;
+        // Buat nama variabel iterator internal yang unik agar tidak bentrok
+        std::string iterVar = "__iter_" + std::to_string(err_var_counter++);
+        std::string limitVar = "__limit_" + std::to_string(err_var_counter++);
+        std::string stepVar = "__step_" + std::to_string(err_var_counter++);
 
-        if (callOp.args.size() == 1) {
-            auto zeroLit = std::make_unique<Expr>();
-            zeroLit->kind = Expr::Kind::Literal;
-            zeroLit->literal = std::make_unique<Literal>();
-            zeroLit->literal->kind = Literal::Kind::Number;
-            zeroLit->literal->value = "0";
-            startExpr = std::move(zeroLit);
-            endExpr = cloneExpr(callOp.args[0].get());
-        } else if (callOp.args.size() >= 2) {
-            startExpr = cloneExpr(callOp.args[0].get());
-            endExpr = cloneExpr(callOp.args[1].get());
-        }
+        // Salin dan lower ekspresi iterable di sisi kanan 'in'
+        auto iterableExpr = std::move(stmt->for_in_stmt.iterable);
+        lowerExpr(iterableExpr.get());
 
-        if (callOp.args.size() >= 3) {
-            stepExpr = cloneExpr(callOp.args[2].get());
-        } else {
-            auto oneLit = std::make_unique<Expr>();
-            oneLit->kind = Expr::Kind::Literal;
-            oneLit->literal = std::make_unique<Literal>();
-            oneLit->literal->kind = Literal::Kind::Number;
-            oneLit->literal->value = "1";
-            stepExpr = std::move(oneLit);
-        }
+        // Buat blok wadah utama untuk menggantikan statement ForIn
+        auto desugaredBlock = std::make_unique<Stmt>();
+        desugaredBlock->kind = Stmt::Kind::Block;
 
-        // 1. Inisialisasi variabel iterator: __iter
-        VarDecl iterDecl;
-        iterDecl.type = hasVarType ? cloneType(stmt->for_in_stmt.var_type.get()) : nullptr;
-        if (!iterDecl.type) {
-            iterDecl.type = std::make_unique<Type>();
-            iterDecl.type->base = std::make_unique<QualifiedName>();
-            iterDecl.type->base->parts = {"i32"};
-        }
-        VarDecl::Item iterItem;
-        iterItem.name = iterVar;
-        iterItem.init = std::move(startExpr);
-        iterDecl.items.push_back(std::move(iterItem));
+        // -------------------------------------------------------------
+        // KASUS A: Jika iterable adalah pemanggilan fungsi range(...)
+        // -------------------------------------------------------------
+        bool isRangeCall = iterableExpr && iterableExpr->kind == Expr::Kind::Postfix &&
+                           iterableExpr->postfix.base && iterableExpr->postfix.base->kind == Expr::Kind::Ident &&
+                           iterableExpr->postfix.base->ident && !iterableExpr->postfix.base->ident->parts.empty() &&
+                           iterableExpr->postfix.base->ident->parts.back() == "range";
 
-        auto iterDeclStmt = std::make_unique<Stmt>();
-        iterDeclStmt->kind = Stmt::Kind::VarDecl;
-        iterDeclStmt->var_decl = std::move(iterDecl);
-        desugaredBlock->block.stmts.push_back(std::move(iterDeclStmt));
+        if (isRangeCall && !iterableExpr->postfix.ops.empty()) {
+            auto& callOp = iterableExpr->postfix.ops[0];
+            
+            // Ekstrak argumen range(start, end, [step])
+            std::unique_ptr<Expr> startExpr;
+            std::unique_ptr<Expr> endExpr;
+            std::unique_ptr<Expr> stepExpr;
 
-        // 2. Inisialisasi variabel limit: __limit
-        VarDecl limitDecl;
-        limitDecl.type = cloneType(iterDeclStmt->var_decl.type.get());
-        VarDecl::Item limitItem;
-        limitItem.name = limitVar;
-        limitItem.init = std::move(endExpr);
-        limitDecl.items.push_back(std::move(limitItem));
-
-        auto limitDeclStmt = std::make_unique<Stmt>();
-        limitDeclStmt->kind = Stmt::Kind::VarDecl;
-        limitDeclStmt->var_decl = std::move(limitDecl);
-        desugaredBlock->block.stmts.push_back(std::move(limitDeclStmt));
-
-        // 3. While Loop
-        auto whileStmt = std::make_unique<Stmt>();
-        whileStmt->kind = Stmt::Kind::While;
-
-        auto condExpr = std::make_unique<Expr>();
-        condExpr->kind = Expr::Kind::Binary;
-        condExpr->binary.op = BinaryOp::Lt;
-        condExpr->binary.lhs = makeIdentExpr(iterVar);
-        condExpr->binary.rhs = makeIdentExpr(limitVar);
-        whileStmt->while_stmt.cond = std::move(condExpr);
-
-        auto bodyBlock = std::make_unique<Stmt>();
-        bodyBlock->kind = Stmt::Kind::Block;
-
-        // Jika pakai tipe eksplisit, buat VarDecl baru di dalam loop.
-        // Jika tidak, assign ke variabel luar (misal: i = __iter)
-        if (hasVarType) {
-            VarDecl varDecl;
-            varDecl.type = cloneType(stmt->for_in_stmt.var_type.get());
-            VarDecl::Item varItem;
-            varItem.name = varName;
-            varItem.init = makeIdentExpr(iterVar);
-            varDecl.items.push_back(std::move(varItem));
-
-            auto varDeclStmt = std::make_unique<Stmt>();
-            varDeclStmt->kind = Stmt::Kind::VarDecl;
-            varDeclStmt->var_decl = std::move(varDecl);
-            bodyBlock->block.stmts.push_back(std::move(varDeclStmt));
-        } else {
-            auto assignExpr = std::make_unique<Expr>();
-            assignExpr->kind = Expr::Kind::Assign;
-            assignExpr->assign.op = AssignOp::Assign;
-            assignExpr->assign.lhs = makeIdentExpr(varName);
-            assignExpr->assign.rhs = makeIdentExpr(iterVar);
-
-            auto assignStmt = std::make_unique<Stmt>();
-            assignStmt->kind = Stmt::Kind::ExprStmt;
-            assignStmt->expr_stmt = std::move(assignExpr);
-            bodyBlock->block.stmts.push_back(std::move(assignStmt));
-        }
-
-        // Klausul WHERE
-        if (stmt->for_in_stmt.where_cond) {
-            auto ifGuard = std::make_unique<Expr>();
-            ifGuard->kind = Expr::Kind::Unary;
-            ifGuard->unary.op = UnaryOp::Not;
-            ifGuard->unary.expr = cloneExpr(stmt->for_in_stmt.where_cond.get());
-            lowerExpr(ifGuard->unary.expr.get());
-
-            auto guardIfStmt = std::make_unique<Stmt>();
-            guardIfStmt->kind = Stmt::Kind::If;
-            guardIfStmt->if_stmt.cond = std::move(ifGuard);
-
-            auto continueStmt = std::make_unique<Stmt>();
-            continueStmt->kind = Stmt::Kind::Continue;
-
-            auto thenBlock = std::make_unique<Stmt>();
-            thenBlock->kind = Stmt::Kind::Block;
-            thenBlock->block.stmts.push_back(std::move(continueStmt));
-            guardIfStmt->if_stmt.then_block = std::move(thenBlock);
-
-            bodyBlock->block.stmts.push_back(std::move(guardIfStmt));
-        }
-
-        // Body loop asli
-        if (stmt->for_in_stmt.body) {
-            if (stmt->for_in_stmt.body->kind == Stmt::Kind::Block) {
-                for (auto& child : stmt->for_in_stmt.body->block.stmts) {
-                    bodyBlock->block.stmts.push_back(std::move(child));
-                }
-            } else {
-                bodyBlock->block.stmts.push_back(std::move(stmt->for_in_stmt.body));
+            if (callOp.args.size() == 1) {
+                // range(end) -> start = 0, end = arg[0], step = 1
+                auto zeroLit = std::make_unique<Expr>();
+                zeroLit->kind = Expr::Kind::Literal;
+                zeroLit->literal = std::make_unique<Literal>();
+                zeroLit->literal->kind = Literal::Kind::Number;
+                zeroLit->literal->value = "0";
+                startExpr = std::move(zeroLit);
+                endExpr = cloneExpr(callOp.args[0].get());
+            } else if (callOp.args.size() >= 2) {
+                // range(start, end) atau range(start, end, step)
+                startExpr = cloneExpr(callOp.args[0].get());
+                endExpr = cloneExpr(callOp.args[1].get());
             }
+
+            if (callOp.args.size() >= 3) {
+                stepExpr = cloneExpr(callOp.args[2].get());
+            } else {
+                auto oneLit = std::make_unique<Expr>();
+                oneLit->kind = Expr::Kind::Literal;
+                oneLit->literal = std::make_unique<Literal>();
+                oneLit->literal->kind = Literal::Kind::Number;
+                oneLit->literal->value = "1";
+                stepExpr = std::move(oneLit);
+            }
+
+            // 1. Inisialisasi variabel iterator: let __iter = start;
+            VarDecl iterDecl;
+            iterDecl.type = hasVarType ? cloneType(stmt->for_in_stmt.var_type.get()) : nullptr;
+            if (!iterDecl.type) {
+                iterDecl.type = std::make_unique<Type>();
+                iterDecl.type->base = std::make_unique<QualifiedName>();
+                iterDecl.type->base->parts = {"i32"};
+            }
+            VarDecl::Item iterItem;
+            iterItem.name = iterVar;
+            iterItem.init = std::move(startExpr);
+            iterDecl.items.push_back(std::move(iterItem));
+
+            auto iterDeclStmt = std::make_unique<Stmt>();
+            iterDeclStmt->kind = Stmt::Kind::VarDecl;
+            iterDeclStmt->var_decl = std::move(iterDecl);
+            desugaredBlock->block.stmts.push_back(std::move(iterDeclStmt));
+
+            // 2. Inisialisasi variabel limit: let __limit = end;
+            VarDecl limitDecl;
+            limitDecl.type = cloneType(iterDeclStmt->var_decl.type.get());
+            VarDecl::Item limitItem;
+            limitItem.name = limitVar;
+            limitItem.init = std::move(endExpr);
+            limitDecl.items.push_back(std::move(limitItem));
+
+            auto limitDeclStmt = std::make_unique<Stmt>();
+            limitDeclStmt->kind = Stmt::Kind::VarDecl;
+            limitDeclStmt->var_decl = std::move(limitDecl);
+            desugaredBlock->block.stmts.push_back(std::move(limitDeclStmt));
+
+            // 3. Buat struktur While Loop
+            auto whileStmt = std::make_unique<Stmt>();
+            whileStmt->kind = Stmt::Kind::While;
+
+            // Kondisi: __iter < __limit
+            auto condExpr = std::make_unique<Expr>();
+            condExpr->kind = Expr::Kind::Binary;
+            condExpr->binary.op = BinaryOp::Lt;
+            condExpr->binary.lhs = makeIdentExpr(iterVar);
+            condExpr->binary.rhs = makeIdentExpr(limitVar);
+            whileStmt->while_stmt.cond = std::move(condExpr);
+
+            // Body While Loop
+            auto bodyBlock = std::make_unique<Stmt>();
+            bodyBlock->kind = Stmt::Kind::Block;
+
+            // Penanganan Variabel Loop:
+            // - Jika ada deklarasi tipe (hasVarType == true), buat deklarasi variabel baru di dalam loop.
+            // - Jika tidak ada deklarasi tipe (hasVarType == false), gunakan variabel luar (assign: varName = iterVar).
+            if (hasVarType) {
+                VarDecl varDecl;
+                varDecl.type = cloneType(stmt->for_in_stmt.var_type.get());
+                VarDecl::Item varItem;
+                varItem.name = varName;
+                varItem.init = makeIdentExpr(iterVar);
+                varDecl.items.push_back(std::move(varItem));
+
+                auto varDeclStmt = std::make_unique<Stmt>();
+                varDeclStmt->kind = Stmt::Kind::VarDecl;
+                varDeclStmt->var_decl = std::move(varDecl);
+                bodyBlock->block.stmts.push_back(std::move(varDeclStmt));
+            } else {
+                auto assignExpr = std::make_unique<Expr>();
+                assignExpr->kind = Expr::Kind::Assign;
+                assignExpr->assign.op = AssignOp::Assign;
+                assignExpr->assign.lhs = makeIdentExpr(varName);
+                assignExpr->assign.rhs = makeIdentExpr(iterVar);
+
+                auto assignStmt = std::make_unique<Stmt>();
+                assignStmt->kind = Stmt::Kind::ExprStmt;
+                assignStmt->expr_stmt = std::move(assignExpr);
+                bodyBlock->block.stmts.push_back(std::move(assignStmt));
+            }
+
+            // Jika ada klausul WHERE, tambahkan guard: if !(where_cond) { continue; }
+            if (stmt->for_in_stmt.where_cond) {
+                auto ifGuard = std::make_unique<Expr>();
+                ifGuard->kind = Expr::Kind::Unary;
+                ifGuard->unary.op = UnaryOp::Not;
+                ifGuard->unary.expr = cloneExpr(stmt->for_in_stmt.where_cond.get());
+                lowerExpr(ifGuard->unary.expr.get());
+
+                auto guardIfStmt = std::make_unique<Stmt>();
+                guardIfStmt->kind = Stmt::Kind::If;
+                guardIfStmt->if_stmt.cond = std::move(ifGuard);
+
+                auto continueStmt = std::make_unique<Stmt>();
+                continueStmt->kind = Stmt::Kind::Continue;
+
+                auto thenBlock = std::make_unique<Stmt>();
+                thenBlock->kind = Stmt::Kind::Block;
+                thenBlock->block.stmts.push_back(std::move(continueStmt));
+                guardIfStmt->if_stmt.then_block = std::move(thenBlock);
+
+                bodyBlock->block.stmts.push_back(std::move(guardIfStmt));
+            }
+
+            // Masukkan body asli dari for-loop
+            if (stmt->for_in_stmt.body) {
+                if (stmt->for_in_stmt.body->kind == Stmt::Kind::Block) {
+                    for (auto& child : stmt->for_in_stmt.body->block.stmts) {
+                        bodyBlock->block.stmts.push_back(std::move(child));
+                    }
+                } else {
+                    bodyBlock->block.stmts.push_back(std::move(stmt->for_in_stmt.body));
+                }
+            }
+
+            // Increment: __iter = __iter + step
+            auto incAssign = std::make_unique<Expr>();
+            incAssign->kind = Expr::Kind::Assign;
+            incAssign->assign.op = AssignOp::Assign;
+            incAssign->assign.lhs = makeIdentExpr(iterVar);
+
+            auto addExpr = std::make_unique<Expr>();
+            addExpr->kind = Expr::Kind::Binary;
+            addExpr->binary.op = BinaryOp::Add;
+            addExpr->binary.lhs = makeIdentExpr(iterVar);
+            addExpr->binary.rhs = std::move(stepExpr);
+            incAssign->assign.rhs = std::move(addExpr);
+
+            auto incStmt = std::make_unique<Stmt>();
+            incStmt->kind = Stmt::Kind::ExprStmt;
+            incStmt->expr_stmt = std::move(incAssign);
+            bodyBlock->block.stmts.push_back(std::move(incStmt));
+
+            whileStmt->while_stmt.body = std::move(bodyBlock);
+            desugaredBlock->block.stmts.push_back(std::move(whileStmt));
+
+            // Timpa statement asli dengan block hasil desugaring
+            *stmt = std::move(*desugaredBlock);
+            lowerStmt(stmt); // Lowering rekursif pada blok baru
         }
-
-        // Increment: __iter = __iter + step
-        auto incAssign = std::make_unique<Expr>();
-        incAssign->kind = Expr::Kind::Assign;
-        incAssign->assign.op = AssignOp::Assign;
-        incAssign->assign.lhs = makeIdentExpr(iterVar);
-
-        auto addExpr = std::make_unique<Expr>();
-        addExpr->kind = Expr::Kind::Binary;
-        addExpr->binary.op = BinaryOp::Add;
-        addExpr->binary.lhs = makeIdentExpr(iterVar);
-        addExpr->binary.rhs = std::move(stepExpr);
-        incAssign->assign.rhs = std::move(addExpr);
-
-        auto incStmt = std::make_unique<Stmt>();
-        incStmt->kind = Stmt::Kind::ExprStmt;
-        incStmt->expr_stmt = std::move(incAssign);
-        bodyBlock->block.stmts.push_back(std::move(incStmt));
-
-        whileStmt->while_stmt.body = std::move(bodyBlock);
-        desugaredBlock->block.stmts.push_back(std::move(whileStmt));
-
-        *stmt = std::move(*desugaredBlock);
-        lowerStmt(stmt);
     }
-}
+
+ 
 
     TypeModifier cloneTypeModifier(const TypeModifier& src) const {
         TypeModifier dst;
