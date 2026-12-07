@@ -741,17 +741,34 @@ private:
             bodyBlock->kind = Stmt::Kind::Block;
 
             // Deklarasi variabel loop lokal: let varName = __iter;
-            VarDecl varDecl;
-            varDecl.type = cloneType(iterDeclStmt->var_decl.type.get());
-            VarDecl::Item varItem;
-            varItem.name = varName;
-            varItem.init = makeIdentExpr(iterVar);
-            varDecl.items.push_back(std::move(varItem));
+            if (isVarDecl) {
+                // Kasus 1: Deklarasi variabel baru di dalam loop
+                VarDecl varDecl;
+                varDecl.type = cloneType(stmt->for_in_stmt.var_decl.type.get());
+                VarDecl::Item varItem;
+                varItem.name = varName;
+                varItem.init = makeIdentExpr(iterVar);
+                varDecl.items.push_back(std::move(varItem));
 
-            auto varDeclStmt = std::make_unique<Stmt>();
-            varDeclStmt->kind = Stmt::Kind::VarDecl;
-            varDeclStmt->var_decl = std::move(varDecl);
-            bodyBlock->block.stmts.push_back(std::move(varDeclStmt));
+                auto varDeclStmt = std::make_unique<Stmt>();
+                varDeclStmt->kind = Stmt::Kind::VarDecl;
+                varDeclStmt->var_decl = std::move(varDecl);
+                bodyBlock->block.stmts.push_back(std::move(varDeclStmt));
+            } else {
+                // Kasus 2: Menggunakan variabel yang sudah ada di luar (tanpa deklarasi baru)
+                // Desugar menjadi: i = __iter;
+                auto assignExpr = std::make_unique<Expr>();
+                assignExpr->kind = Expr::Kind::Assign;
+                assignExpr->assign.op = AssignOp::Assign;
+                assignExpr->assign.lhs = makeIdentExpr(varName); // Ambil variabel luar
+                assignExpr->assign.rhs = makeIdentExpr(iterVar); // Isi dengan nilai iterator
+
+                auto assignStmt = std::make_unique<Stmt>();
+                assignStmt->kind = Stmt::Kind::ExprStmt;
+                assignStmt->expr_stmt = std::move(assignExpr);
+                bodyBlock->block.stmts.push_back(std::move(assignStmt));
+            }
+
 
             // Jika ada klausul WHERE, tambahkan guard: if !(where_cond) { continue; }
             if (stmt->for_in_stmt.where_cond) {
