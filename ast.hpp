@@ -209,7 +209,7 @@ struct Stmt : Node {
         Return, Break, Continue, SwitchCase,
         ExprStmt, Block, ThrowStmt,
         Label, Jump, Unsafe,
-        Drop, Wipe, ArrayStream
+        Drop, Wipe, ArrayStream, ForIn
     } kind;
 
     struct {
@@ -230,6 +230,14 @@ struct Stmt : Node {
         std::vector<Elif> elifs;
         std::unique_ptr<Stmt> else_block;
     } if_stmt;
+
+    struct ForInStmt {
+        std::string var_name;                     
+        std::unique_ptr<Type> var_type;           
+        std::unique_ptr<Expr> iterable;           
+        std::unique_ptr<Expr> where_cond;         
+        std::unique_ptr<Stmt> body;               
+    } for_in_stmt;
 
     struct {
         std::unique_ptr<Expr> cond;
