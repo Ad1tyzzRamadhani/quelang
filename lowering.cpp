@@ -694,6 +694,7 @@ void lowerForInStmt(Stmt* stmt) {
         }
 
         // 1. Inisialisasi variabel iterator: __iter
+                // 1. Inisialisasi variabel iterator: __iter
         VarDecl iterDecl;
         iterDecl.type = hasVarType ? cloneType(varType.get()) : nullptr;
         if (!iterDecl.type) {
@@ -701,6 +702,10 @@ void lowerForInStmt(Stmt* stmt) {
             iterDecl.type->base = std::make_unique<QualifiedName>();
             iterDecl.type->base->parts = {"i32"};
         }
+        
+        // Simpan salinan tipe untuk limitDecl SEBELUM iterDecl dipindahkan
+        auto limitTypeCopy = cloneType(iterDecl.type.get());
+
         VarDecl::Item iterItem;
         iterItem.name = iterVar;
         iterItem.init = std::move(startExpr);
@@ -713,7 +718,7 @@ void lowerForInStmt(Stmt* stmt) {
 
         // 2. Inisialisasi variabel limit: __limit
         VarDecl limitDecl;
-        limitDecl.type = cloneType(iterDeclStmt->var_decl.type.get());
+        limitDecl.type = std::move(limitTypeCopy); // Gunakan salinan yang aman!
         VarDecl::Item limitItem;
         limitItem.name = limitVar;
         limitItem.init = std::move(endExpr);
@@ -723,6 +728,7 @@ void lowerForInStmt(Stmt* stmt) {
         limitDeclStmt->kind = Stmt::Kind::VarDecl;
         limitDeclStmt->var_decl = std::move(limitDecl);
         desugaredBlock->block.stmts.push_back(std::move(limitDeclStmt));
+
 
         // 3. While Loop
         auto whileStmt = std::make_unique<Stmt>();
