@@ -49,7 +49,7 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
         return stmt;
     }
 
-    // -------------------------
+        // -------------------------
     // FOR IN / WHERE LOOP
     // -------------------------
     if (match(TokenType::KW_FOR)) {
@@ -64,13 +64,22 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
 
         // Mendukung: 
         // 1. Dengan tipe eksplisit -> for (int i in ...)
-        // 2. Tanpa tipe (identifier saja) -> for (i in ...)
+        // 2. Tanpa tipe (identifier saja / variabel luar) -> for (i in ...)
         if (isVarDeclAhead()) {
-            stmt->for_in_stmt.is_var_decl = true;
-            stmt->for_in_stmt.var_decl = parseVarDecl();
+            auto vDecl = parseVarDecl();
+            if (!vDecl.type.expired() && !vDecl.items.empty()) { // atau cek pointer tipe
+                stmt->for_in_stmt.var_type = std::move(vDecl.type);
+                stmt->for_in_stmt.var_name = vDecl.items[0].name;
+            } else {
+                // Fallback aman jika struktur VarDecl menggunakan unique_ptr langsung
+                stmt->for_in_stmt.var_type = std::move(vDecl.type);
+                if (!vDecl.items.empty()) {
+                    stmt->for_in_stmt.var_name = vDecl.items[0].name;
+                }
+            }
         } else if (peek().type == TokenType::IDENT) {
-            stmt->for_in_stmt.is_var_decl = false;
-            stmt->for_in_stmt.ident = advance().value;
+            stmt->for_in_stmt.var_type = nullptr; // Menandakan tidak ada deklarasi tipe baru
+            stmt->for_in_stmt.var_name = advance().value;
         } else {
             error("expected variable declaration or identifier in 'for' loop");
         }
