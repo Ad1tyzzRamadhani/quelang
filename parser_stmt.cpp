@@ -49,7 +49,7 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
         return stmt;
     }
 
-        // -------------------------
+    // -------------------------
     // FOR IN / WHERE LOOP
     // -------------------------
     if (match(TokenType::KW_FOR)) {
@@ -62,40 +62,55 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
 
         consume(TokenType::LPAREN, "expected '(' after 'for' keyword");
 
-                // Mendukung: 
-        // 1. Dengan tipe eksplisit -> for (int i in ...)
-        // 2. Tanpa tipe (identifier saja / variabel luar) -> for (i in ...)
-        if (isVarDeclAhead()) {
-            auto vDecl = parseVarDecl();
-            if (vDecl.type && !vDecl.items.empty()) {
-                stmt->for_in_stmt.var_type = std::move(vDecl.type);
-                stmt->for_in_stmt.var_name = vDecl.items[0].name;
-            } else {
-                stmt->for_in_stmt.var_type = std::move(vDecl.type);
-                if (!vDecl.items.empty()) {
-                    stmt->for_in_stmt.var_name = vDecl.items[0].name;
+        // Safe lookahead with rollback to handle both:
+        // 1. With explicit type -> for (int i in ...)
+        // 2. Without type (external var) -> for (i in ...)
+        size_t saved_pos = pos;
+        bool parsed_with_type = false;
+        std::unique_ptr<Type> loop_type = nullptr;
+        std::string loop_var = "";
+
+        try {
+            auto temp_type = parseType();
+            if (peek().type == TokenType::IDENT) {
+                std::string name = advance().value;
+                if (peek().type == TokenType::KW_IN) {
+                    parsed_with_type = true;
+                    loop_type = std::move(temp_type);
+                    loop_var = name;
                 }
             }
-        } else if (peek().type == TokenType::IDENT) {
-            stmt->for_in_stmt.var_type = nullptr; // Menandakan tidak ada deklarasi tipe baru
-            stmt->for_in_stmt.var_name = advance().value;
+        } catch (...) {
+            // Ignore parsing exceptions during trial
+        }
+
+        if (parsed_with_type) {
+            stmt->for_in_stmt.var_type = std::move(loop_type);
+            stmt->for_in_stmt.var_name = loop_var;
         } else {
-            error("expected variable declaration or identifier in 'for' loop");
+            // Rollback and fallback to plain identifier parsing
+            pos = saved_pos;
+            if (peek().type == TokenType::IDENT) {
+                stmt->for_in_stmt.var_type = nullptr;
+                stmt->for_in_stmt.var_name = advance().value;
+            } else {
+                error("expected variable declaration or identifier in 'for' loop");
+            }
         }
 
         consume(TokenType::KW_IN, "expected 'in' keyword after for-loop variable");
 
-        // Parse ekspresi iterable (bisa berupa fungsi range(...) atau variabel array/koleksi)
+        // Parse iterable expression (e.g. range(...) or array)
         stmt->for_in_stmt.iterable = parseExpr();
 
-        // Klausul opsional 'where' (guard condition)
+        // Optional 'where' clause (guard condition)
         if (match(TokenType::KW_WHERE)) {
             stmt->for_in_stmt.where_cond = parseExpr();
         }
 
         consume(TokenType::RPAREN, "expected ')' after 'for' loop header");
 
-        // Parse body loop (bisa statement tunggal atau block { ... })
+        // Parse loop body
         stmt->for_in_stmt.body = parseStmt();
 
         return stmt;
