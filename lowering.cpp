@@ -771,6 +771,7 @@ void lowerForInStmt(Stmt* stmt) {
         }
 
         // Klausul WHERE
+                // 1. Klausul WHERE + CONTINUE yang aman (Increment dulu sebelum continue!)
         if (whereCond) {
             auto ifGuard = std::make_unique<Expr>();
             ifGuard->kind = Expr::Kind::Unary;
@@ -782,18 +783,37 @@ void lowerForInStmt(Stmt* stmt) {
             guardIfStmt->kind = Stmt::Kind::If;
             guardIfStmt->if_stmt.cond = std::move(ifGuard);
 
-            auto continueStmt = std::make_unique<Stmt>();
-            continueStmt->kind = Stmt::Kind::Continue;
-
             auto thenBlock = std::make_unique<Stmt>();
             thenBlock->kind = Stmt::Kind::Block;
-            thenBlock->block.stmts.push_back(std::move(continueStmt));
-            guardIfStmt->if_stmt.then_block = std::move(thenBlock);
 
+            // PENTING: Increment dulu agar tidak infinite loop saat continue!
+            auto incAssignForContinue = std::make_unique<Expr>();
+            incAssignForContinue->kind = Expr::Kind::Assign;
+            incAssignForContinue->assign.op = AssignOp::Assign;
+            incAssignForContinue->assign.lhs = makeIdentExpr(iterVar);
+
+            auto addExprForCont = std::make_unique<Expr>();
+            addExprForCont->kind = Expr::Kind::Binary;
+            addExprForCont->binary.op = BinaryOp::Add;
+            addExprForCont->binary.lhs = makeIdentExpr(iterVar);
+            addExprForCont->binary.rhs = cloneExpr(stepExpr.get());
+            incAssignForContinue->assign.rhs = std::move(addExprForCont);
+
+            auto incStmtForCont = std::make_unique<Stmt>();
+            incStmtForCont->kind = Stmt::Kind::ExprStmt;
+            incStmtForCont->expr_stmt = std::move(incAssignForContinue);
+            thenBlock->block.stmts.push_back(std::move(incStmtForCont));
+
+            // Baru jalankan continue
+            auto continueStmt = std::make_unique<Stmt>();
+            continueStmt->kind = Stmt::Kind::Continue;
+            thenBlock->block.stmts.push_back(std::move(continueStmt));
+
+            guardIfStmt->if_stmt.then_block = std::move(thenBlock);
             bodyBlock->block.stmts.push_back(std::move(guardIfStmt));
         }
 
-        // Body loop asli
+        // 2. Masukkan body asli loop
         if (loopBody) {
             if (loopBody->kind == Stmt::Kind::Block) {
                 for (auto& child : loopBody->block.stmts) {
@@ -804,7 +824,7 @@ void lowerForInStmt(Stmt* stmt) {
             }
         }
 
-        // Increment: __iter = __iter + step
+        // 3. Increment normal di akhir loop (untuk iterasi yang lolos where)
         auto incAssign = std::make_unique<Expr>();
         incAssign->kind = Expr::Kind::Assign;
         incAssign->assign.op = AssignOp::Assign;
