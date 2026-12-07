@@ -62,16 +62,15 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
 
         consume(TokenType::LPAREN, "expected '(' after 'for' keyword");
 
-        // Mendukung: 
+                // Mendukung: 
         // 1. Dengan tipe eksplisit -> for (int i in ...)
         // 2. Tanpa tipe (identifier saja / variabel luar) -> for (i in ...)
         if (isVarDeclAhead()) {
             auto vDecl = parseVarDecl();
-            if (!vDecl.type.expired() && !vDecl.items.empty()) { // atau cek pointer tipe
+            if (vDecl.type && !vDecl.items.empty()) {
                 stmt->for_in_stmt.var_type = std::move(vDecl.type);
                 stmt->for_in_stmt.var_name = vDecl.items[0].name;
             } else {
-                // Fallback aman jika struktur VarDecl menggunakan unique_ptr langsung
                 stmt->for_in_stmt.var_type = std::move(vDecl.type);
                 if (!vDecl.items.empty()) {
                     stmt->for_in_stmt.var_name = vDecl.items[0].name;
