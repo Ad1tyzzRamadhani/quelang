@@ -50,6 +50,50 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
     }
 
     // -------------------------
+    // FOR IN / WHERE LOOP
+    // -------------------------
+    if (match(TokenType::KW_FOR)) {
+        const Token& forTok = tokens[pos - 1];
+        auto stmt = std::make_unique<Stmt>();
+        stmt->kind = Stmt::Kind::ForIn;
+        stmt->file = forTok.file;
+        stmt->line_start = forTok.line;
+        stmt->column_start = forTok.column;
+
+        consume(TokenType::LPAREN, "expected '(' after 'for' keyword");
+
+        // Mendukung: 
+        // 1. Dengan tipe eksplisit -> for (int i in ...)
+        // 2. Tanpa tipe (identifier saja) -> for (i in ...)
+        if (isVarDeclAhead()) {
+            stmt->for_in_stmt.is_var_decl = true;
+            stmt->for_in_stmt.var_decl = parseVarDecl();
+        } else if (peek().type == TokenType::IDENT) {
+            stmt->for_in_stmt.is_var_decl = false;
+            stmt->for_in_stmt.ident = advance().value;
+        } else {
+            error("expected variable declaration or identifier in 'for' loop");
+        }
+
+        consume(TokenType::KW_IN, "expected 'in' keyword after for-loop variable");
+
+        // Parse ekspresi iterable (bisa berupa fungsi range(...) atau variabel array/koleksi)
+        stmt->for_in_stmt.iterable = parseExpr();
+
+        // Klausul opsional 'where' (guard condition)
+        if (match(TokenType::KW_WHERE)) {
+            stmt->for_in_stmt.where_cond = parseExpr();
+        }
+
+        consume(TokenType::RPAREN, "expected ')' after 'for' loop header");
+
+        // Parse body loop (bisa statement tunggal atau block { ... })
+        stmt->for_in_stmt.body = parseStmt();
+
+        return stmt;
+    }
+
+    // -------------------------
     // WHILE
     // -------------------------
 
