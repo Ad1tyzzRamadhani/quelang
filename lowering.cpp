@@ -826,8 +826,7 @@ void lowerForInStmt(Stmt* stmt) {
         desugaredBlock->block.stmts.push_back(std::move(whileStmt));
 
         *stmt = std::move(*desugaredBlock);
-        return;
-        //lowerStmt(stmt);
+        lowerStmt(stmt);
     }
 }
 
