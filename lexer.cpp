@@ -26,8 +26,8 @@ enum class TokenType {
     KW_PUBLIC, KW_STATIC, KW_CONST, KW_VOLATILE, KW_EXTERN,
     KW_AND, KW_OR, KW_XOR, KW_UNSAFE, KW_RESTRICT,
     KW_DEFAULT, KW_CONSTRUCT, KW_NORETURN, KW_MOVE,
-    KW_JUMPTO, KW_SWITCH, KW_CASE, 
-    KW_NEW, KW_NOT, KW_WIPE, KW_NONE,
+    KW_JUMPTO, KW_SWITCH, KW_CASE, KW_FOR, KW_IN, 
+    KW_NEW, KW_NOT, KW_WIPE, KW_NONE, KW_WHERE, 
     KW_THROW, KW_CATCH, KW_TRY,
 
     I8, I16, I32, I64, U8, U16, U32, U64,
@@ -382,11 +382,11 @@ private:
 
 const std::unordered_map<std::string,TokenType> Lexer::keyword_map={
     {"if",TokenType::KW_IF},{"elif",TokenType::KW_ELIF},{"else",TokenType::KW_ELSE},
-    {"while",TokenType::KW_WHILE},{"do",TokenType::KW_DO},
+    {"while",TokenType::KW_WHILE},{"do",TokenType::KW_DO},{"for", TokenType::KW_FOR}, 
     {"return",TokenType::KW_RETURN},{"break",TokenType::KW_BREAK},{"union",TokenType::KW_UNION},
-    {"continue",TokenType::KW_CONTINUE},{"wipe", TokenType::KW_WIPE},
+    {"continue",TokenType::KW_CONTINUE},{"wipe", TokenType::KW_WIPE},{"in", TokenType::KW_IN}, 
     {"struct",TokenType::KW_STRUCT},{"enum",TokenType::KW_ENUM},{"drop",TokenType::KW_DROP},
-    {"namespace",TokenType::KW_NAMESPACE},{"as",TokenType::KW_AS},
+    {"namespace",TokenType::KW_NAMESPACE},{"as",TokenType::KW_AS},{"where",TokenType::KW_WHERE}, 
     {"true",TokenType::KW_TRUE},{"false",TokenType::KW_FALSE},{"null",TokenType::KW_NULL},
     {"public",TokenType::KW_PUBLIC},{"static",TokenType::KW_STATIC},{"this",TokenType::KW_THIS},
     {"const",TokenType::KW_CONST},{"volatile",TokenType::KW_VOLATILE},
