@@ -643,10 +643,7 @@ private:
         std::string limitVar = "__limit_" + std::to_string(err_var_counter++);
         std::string stepVar = "__step_" + std::to_string(err_var_counter++);
 
-        // Salin dan lower ekspresi iterable di sisi kanan 'in'
-        if (!stmt->for_in_stmt.iterable) {
-        throw std::runtime_error("FATAL: for-in loop has null iterable expression!");
-        }
+        
         auto iterableExpr = std::move(stmt->for_in_stmt.iterable);
         lowerExpr(iterableExpr.get());
 
