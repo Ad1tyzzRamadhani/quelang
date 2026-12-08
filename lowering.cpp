@@ -1,5 +1,3 @@
-#pragma once
-
 #include "ast.hpp"
 #include <memory>
 #include <vector>
@@ -16,7 +14,6 @@ private:
     int coalesce_counter = 0;
     int label_counter = 0;
     int temp_var_counter = 0;
-    // Tambahan di bagian field private LoweringEngine:
     std::unordered_map<std::string, bool> struct_has_dtor_;
 
     struct LocalVarInfo {
@@ -60,8 +57,8 @@ private:
     };
 
     std::unordered_map<std::string, InterfaceMeta> interfaces_;
-    std::unordered_map<std::string, std::string> struct_parent_iface_; // mangledStruct -> mangledIface
-    std::unordered_map<std::string, std::string> var_interface_types_;  // varName -> mangledIface
+    std::unordered_map<std::string, std::string> struct_parent_iface_;
+    std::unordered_map<std::string, std::string> var_interface_types_;
     std::unordered_set<std::string> emitted_iface_support_;
 
     std::vector<NamespaceContext> ns_stack_;
@@ -69,18 +66,16 @@ private:
     std::unordered_map<std::string, std::unordered_set<std::string>> ns_all_symbols_;
     std::vector<std::unordered_set<std::string>> local_scopes_;
 
-    // Metadata struct, field, method, dan constructor:
-    // struct_methods_[mangledStructName] = daftar nama method asli (misal "add")
-    // struct_has_ctor_[mangledStructName] = true jika punya ctor / default_ctor
-    // struct_fields_[mangledStructName] = daftar field (nama & tipe)
-    // var_struct_types_[varName] = mangledStructName (misal "Counter" atau "App_Counter")
-    // func_return_struct_types_[funcName] = mangledStructName bila fungsi me-return struct/pointer struct
     std::unordered_map<std::string, std::unordered_set<std::string>> struct_methods_;
     std::unordered_map<std::string, bool> struct_has_ctor_;
     std::unordered_map<std::string, std::vector<StructFieldMeta>> struct_fields_;
     std::unordered_map<std::string, std::string> var_struct_types_;
     std::unordered_map<std::string, std::string> func_return_struct_types_;
     std::unordered_map<std::string, std::string> pointer_struct_vars_;
+
+    void lowerExpr(Expr* expr);
+    void lowerStmt(Stmt* stmt);
+    void lowerFunction(Function* func);
 
     std::string nextErrVarName() {
         return "__err_slot_" + std::to_string(err_var_counter++);
@@ -184,7 +179,6 @@ private:
         return sizeofRaw(name, isPointerLikeType(t), seen) * arrayElemCount(t);
     }
 
-
     std::string resolveKnownStructName(const std::string& candidate) const {
         if (candidate.empty()) return "";
         if (struct_methods_.count(candidate) || struct_has_ctor_.count(candidate) || struct_fields_.count(candidate)) {
@@ -197,7 +191,6 @@ private:
                 return prefixed;
             }
         }
-        // Cocokkan suffix "_<candidate>" jika nama struct sudah di-mangle dengan namespace
         for (const auto& kv : struct_methods_) {
             const std::string& sName = kv.first;
             if (sName.size() > candidate.size() &&
@@ -270,7 +263,6 @@ private:
         return false;
     }
 
-
     std::unique_ptr<Type> makeStructPointerType(const std::string& mangledStructName) const {
         auto t = std::make_unique<Type>();
         t->base = std::make_unique<QualifiedName>();
@@ -291,8 +283,8 @@ private:
         return t;
     }
 
-    void recordVarStructType(const std::string& varName, const Type* type) {
-        if (varName.empty() || !type || !type->base || type->base->parts.empty()) return;
+    void recordVarStructType(const std::string& varName, Type* type) {
+        if (!type || !type->base || type->base->parts.empty()) return;
 
         std::string joined;
         for (size_t i = 0; i < type->base->parts.size(); ++i) {
@@ -301,18 +293,6 @@ private:
         }
 
         std::string resolvedBase = resolveKnownStructName(joined);
-
-        std::string ifaceName;
-if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
-    if (!varName.empty()) {
-        var_interface_types_[varName] = ifaceName;
-    }
-    if (type->base && !type->base->parts.empty()) {
-        type->base->parts = {ifaceName + "__FatPtr"};
-    }
-}
-
-        
         if (resolvedBase.empty()) {
             resolvedBase = resolveKnownStructName(type->base->parts.back());
         }
@@ -320,7 +300,16 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
             resolvedBase = resolveQualifiedParts(type->base->parts);
         }
 
-        if (!resolvedBase.empty() &&
+        std::string ifaceName;
+        if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
+            if (!varName.empty()) {
+                var_interface_types_[varName] = ifaceName;
+            }
+            type->base->parts = {ifaceName + "__FatPtr"};
+            resolvedBase = ifaceName + "__FatPtr";
+        }
+
+        if (!varName.empty() && !resolvedBase.empty() &&
             resolvedBase != "int" && resolvedBase != "i32" && resolvedBase != "i64" &&
             resolvedBase != "char" && resolvedBase != "i8" && resolvedBase != "void" &&
             resolvedBase != "bool" && resolvedBase != "float" && resolvedBase != "double" &&
@@ -335,10 +324,9 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
                 break;
             }
         }
-        if (isPtrOrRef && !resolvedBase.empty()) {
+        if (!varName.empty() && isPtrOrRef && !resolvedBase.empty()) {
             pointer_struct_vars_[varName] = resolvedBase;
         }
-
     }
 
     std::string getFieldStructType(const std::string& structName, const std::string& fieldName) const {
@@ -350,7 +338,6 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
             if (f.name == fieldName) {
                 std::string resolvedFieldType = resolveKnownStructName(f.mangledType);
                 if (!resolvedFieldType.empty()) return resolvedFieldType;
-                // Jika tipe field adalah "Ns_Outer_Inner" atau "Outer_Inner"
                 std::string nestedCandidate = sName + "_" + f.mangledType;
                 std::string resolvedNested = resolveKnownStructName(nestedCandidate);
                 if (!resolvedNested.empty()) return resolvedNested;
@@ -359,7 +346,6 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
         }
         return "";
     }
-
 
     std::string inferExprStructType(const Expr* expr) const {
         if (!expr) return "";
@@ -464,8 +450,6 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
         return refExpr;
     }
 
-    // Mengubah `Constructor` menjadi `Function` bernama `<mangledStructName>_construct`
-    // dengan parameter pertama `<mangledStructName>* this`
     std::unique_ptr<Function> lowerConstructorToFunction(
         Constructor* ctor,
         const std::string& mangledStructName
@@ -512,9 +496,6 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
         return fn;
     }
 
-    // Menyiapkan method di dalam `StructDef`:
-    // - Mangle nama menjadi `<mangledStructName>_<methodName>`
-    // - Tambahkan parameter pertama `<mangledStructName>* this` bila bukan static
     void prepareStructMethod(Function* mfn, const std::string& mangledStructName) {
         if (!mfn || !mfn->name || mfn->name->parts.empty()) return;
 
@@ -554,7 +535,7 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
 
     void collectStructTree(StructDef* st, const std::string& mangledStructName) {
         if (!st) return;
-        struct_fields_[mangledStructName]; // pastikan key terdaftar walau belum ada field
+        struct_fields_[mangledStructName];
 
         for (auto& mem : st->members) {
             if (auto mfn = dynamic_cast<Function*>(mem.get())) {
@@ -578,7 +559,7 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
             struct_has_dtor_[mangledStructName] = true;
         }
         if (st->default_ctor) {
-            struct_has_ctor_[mangledStructName] = true; // atau flag khusus default_ctor
+            struct_has_ctor_[mangledStructName] = true;
         }
 
         collectStructFields(st, mangledStructName);
@@ -588,41 +569,39 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
         Destructor* dtor,
         const std::string& mangledStructName
     ) {
-    if (!dtor) return nullptr;
+        if (!dtor) return nullptr;
 
-    auto fn = std::make_unique<Function>();
-    fn->file = dtor->file;
-    fn->line_start = dtor->line_start;
-    fn->column_start = dtor->column_start;
-    fn->line_end = dtor->line_end;
-    fn->column_end = dtor->column_end;
-    fn->visibility = Visibility::Public;
+        auto fn = std::make_unique<Function>();
+        fn->file = dtor->file;
+        fn->line_start = dtor->line_start;
+        fn->column_start = dtor->column_start;
+        fn->line_end = dtor->line_end;
+        fn->column_end = dtor->column_end;
+        fn->visibility = Visibility::Public;
 
-    fn->name = std::make_unique<QualifiedName>();
-    fn->name->parts = {mangledStructName + "_destruct"};
-    fn->name->is_absolute = false;
+        fn->name = std::make_unique<QualifiedName>();
+        fn->name->parts = {mangledStructName + "_destruct"};
+        fn->name->is_absolute = false;
 
-    fn->return_types = std::make_unique<Type>();
-    fn->return_types->base = std::make_unique<QualifiedName>();
-    fn->return_types->base->parts = {"void"};
+        fn->return_types = std::make_unique<Type>();
+        fn->return_types->base = std::make_unique<QualifiedName>();
+        fn->return_types->base->parts = {"void"};
 
-    Function::Param thisParam;
-    thisParam.type = makeStructPointerType(mangledStructName);
-    thisParam.name = "this";
-    thisParam.init = nullptr;
-    fn->params.push_back(std::move(thisParam));
+        Function::Param thisParam;
+        thisParam.type = makeStructPointerType(mangledStructName);
+        thisParam.name = "this";
+        thisParam.init = nullptr;
+        fn->params.push_back(std::move(thisParam));
 
-    if (dtor->body) {
-        fn->body = std::move(dtor->body);
-    } else {
-        fn->body = std::make_unique<Stmt>();
-        fn->body->kind = Stmt::Kind::Block;
+        if (dtor->body) {
+            fn->body = std::move(dtor->body);
+        } else {
+            fn->body = std::make_unique<Stmt>();
+            fn->body->kind = Stmt::Kind::Block;
+        }
+
+        return fn;
     }
-
-    return fn;
-}
-
-
 
     void lowerArrowInPostfix(Expr* expr) {
         if (!expr || expr->kind != Expr::Kind::Postfix || !expr->postfix.base) return;
@@ -660,224 +639,207 @@ if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
         }
     }
 
+    void lowerForInStmt(Stmt* stmt) {
+        if (!stmt || stmt->kind != Stmt::Kind::ForIn) return;
 
-void lowerForInStmt(Stmt* stmt) {
-    if (!stmt || stmt->kind != Stmt::Kind::ForIn) return;
+        bool hasVarType = (stmt->for_in_stmt.var_type != nullptr);
+        std::unique_ptr<Type> varType = std::move(stmt->for_in_stmt.var_type);
+        std::string varName = stmt->for_in_stmt.var_name;
+        std::unique_ptr<Expr> iterableExpr = std::move(stmt->for_in_stmt.iterable);
+        std::unique_ptr<Expr> whereCond = std::move(stmt->for_in_stmt.where_cond);
+        std::unique_ptr<Stmt> loopBody = std::move(stmt->for_in_stmt.body);
 
-    // 1. EXTRACT ALL VALUES LOCALLY FIRST (Prevents use-after-free corruption)
-    bool hasVarType = (stmt->for_in_stmt.var_type != nullptr);
-    std::unique_ptr<Type> varType = std::move(stmt->for_in_stmt.var_type);
-    std::string varName = stmt->for_in_stmt.var_name;
-    std::unique_ptr<Expr> iterableExpr = std::move(stmt->for_in_stmt.iterable);
-    std::unique_ptr<Expr> whereCond = std::move(stmt->for_in_stmt.where_cond);
-    std::unique_ptr<Stmt> loopBody = std::move(stmt->for_in_stmt.body);
-
-    if (!iterableExpr) {
-        throw std::runtime_error("Lowering error: 'for-in' loop is missing an iterable expression.");
-    }
-
-    // Buat nama variabel iterator internal yang unik
-    std::string iterVar = "__iter_" + std::to_string(err_var_counter++);
-    std::string limitVar = "__limit_" + std::to_string(err_var_counter++);
-    std::string stepVar = "__step_" + std::to_string(err_var_counter++);
-
-    lowerExpr(iterableExpr.get());
-
-    auto desugaredBlock = std::make_unique<Stmt>();
-    desugaredBlock->kind = Stmt::Kind::Block;
-
-    bool isRangeCall = iterableExpr && iterableExpr->kind == Expr::Kind::Postfix &&
-                       iterableExpr->postfix.base && iterableExpr->postfix.base->kind == Expr::Kind::Ident &&
-                       iterableExpr->postfix.base->ident && !iterableExpr->postfix.base->ident->parts.empty() &&
-                       iterableExpr->postfix.base->ident->parts.back() == "range";
-
-    if (isRangeCall && !iterableExpr->postfix.ops.empty()) {
-        auto& callOp = iterableExpr->postfix.ops[0];
-        
-        std::unique_ptr<Expr> startExpr;
-        std::unique_ptr<Expr> endExpr;
-        std::unique_ptr<Expr> stepExpr;
-
-        if (callOp.args.size() == 1) {
-            auto zeroLit = std::make_unique<Expr>();
-            zeroLit->kind = Expr::Kind::Literal;
-            zeroLit->literal = std::make_unique<Literal>();
-            zeroLit->literal->kind = Literal::Kind::Number;
-            zeroLit->literal->value = "0";
-            startExpr = std::move(zeroLit);
-            endExpr = cloneExpr(callOp.args[0].get());
-        } else if (callOp.args.size() >= 2) {
-            startExpr = cloneExpr(callOp.args[0].get());
-            endExpr = cloneExpr(callOp.args[1].get());
+        if (!iterableExpr) {
+            throw std::runtime_error("Lowering error: 'for-in' loop is missing an iterable expression.");
         }
 
-        if (callOp.args.size() >= 3) {
-            stepExpr = cloneExpr(callOp.args[2].get());
-        } else {
-            auto oneLit = std::make_unique<Expr>();
-            oneLit->kind = Expr::Kind::Literal;
-            oneLit->literal = std::make_unique<Literal>();
-            oneLit->literal->kind = Literal::Kind::Number;
-            oneLit->literal->value = "1";
-            stepExpr = std::move(oneLit);
-        }
+        std::string iterVar = "__iter_" + std::to_string(err_var_counter++);
+        std::string limitVar = "__limit_" + std::to_string(err_var_counter++);
 
-        // 1. Inisialisasi variabel iterator: __iter
-                // 1. Inisialisasi variabel iterator: __iter
-        VarDecl iterDecl;
-        iterDecl.type = hasVarType ? cloneType(varType.get()) : nullptr;
-        if (!iterDecl.type) {
-            iterDecl.type = std::make_unique<Type>();
-            iterDecl.type->base = std::make_unique<QualifiedName>();
-            iterDecl.type->base->parts = {"i32"};
-        }
-        
-        // Simpan salinan tipe untuk limitDecl SEBELUM iterDecl dipindahkan
-        auto limitTypeCopy = cloneType(iterDecl.type.get());
+        lowerExpr(iterableExpr.get());
 
-        VarDecl::Item iterItem;
-        iterItem.name = iterVar;
-        iterItem.init = std::move(startExpr);
-        iterDecl.items.push_back(std::move(iterItem));
+        auto desugaredBlock = std::make_unique<Stmt>();
+        desugaredBlock->kind = Stmt::Kind::Block;
 
-        auto iterDeclStmt = std::make_unique<Stmt>();
-        iterDeclStmt->kind = Stmt::Kind::VarDecl;
-        iterDeclStmt->var_decl = std::move(iterDecl);
-        desugaredBlock->block.stmts.push_back(std::move(iterDeclStmt));
+        bool isRangeCall = iterableExpr && iterableExpr->kind == Expr::Kind::Postfix &&
+                           iterableExpr->postfix.base && iterableExpr->postfix.base->kind == Expr::Kind::Ident &&
+                           iterableExpr->postfix.base->ident && !iterableExpr->postfix.base->ident->parts.empty() &&
+                           iterableExpr->postfix.base->ident->parts.back() == "range";
 
-        // 2. Inisialisasi variabel limit: __limit
-        VarDecl limitDecl;
-        limitDecl.type = std::move(limitTypeCopy); // Gunakan salinan yang aman!
-        VarDecl::Item limitItem;
-        limitItem.name = limitVar;
-        limitItem.init = std::move(endExpr);
-        limitDecl.items.push_back(std::move(limitItem));
+        if (isRangeCall && !iterableExpr->postfix.ops.empty()) {
+            auto& callOp = iterableExpr->postfix.ops[0];
+            
+            std::unique_ptr<Expr> startExpr;
+            std::unique_ptr<Expr> endExpr;
+            std::unique_ptr<Expr> stepExpr;
 
-        auto limitDeclStmt = std::make_unique<Stmt>();
-        limitDeclStmt->kind = Stmt::Kind::VarDecl;
-        limitDeclStmt->var_decl = std::move(limitDecl);
-        desugaredBlock->block.stmts.push_back(std::move(limitDeclStmt));
-
-
-        // 3. While Loop
-        auto whileStmt = std::make_unique<Stmt>();
-        whileStmt->kind = Stmt::Kind::While;
-
-        auto condExpr = std::make_unique<Expr>();
-        condExpr->kind = Expr::Kind::Binary;
-        condExpr->binary.op = BinaryOp::Lt;
-        condExpr->binary.lhs = makeIdentExpr(iterVar);
-        condExpr->binary.rhs = makeIdentExpr(limitVar);
-        whileStmt->while_stmt.cond = std::move(condExpr);
-
-        auto bodyBlock = std::make_unique<Stmt>();
-        bodyBlock->kind = Stmt::Kind::Block;
-
-        // Deklarasi variabel atau assignment ke variabel luar
-        if (hasVarType) {
-            VarDecl varDecl;
-            varDecl.type = cloneType(varType.get());
-            VarDecl::Item varItem;
-            varItem.name = varName;
-            varItem.init = makeIdentExpr(iterVar);
-            varDecl.items.push_back(std::move(varItem));
-
-            auto varDeclStmt = std::make_unique<Stmt>();
-            varDeclStmt->kind = Stmt::Kind::VarDecl;
-            varDeclStmt->var_decl = std::move(varDecl);
-            bodyBlock->block.stmts.push_back(std::move(varDeclStmt));
-        } else {
-            auto assignExpr = std::make_unique<Expr>();
-            assignExpr->kind = Expr::Kind::Assign;
-            assignExpr->assign.op = AssignOp::Assign;
-            assignExpr->assign.lhs = makeIdentExpr(varName);
-            assignExpr->assign.rhs = makeIdentExpr(iterVar);
-
-            auto assignStmt = std::make_unique<Stmt>();
-            assignStmt->kind = Stmt::Kind::ExprStmt;
-            assignStmt->expr_stmt = std::move(assignExpr);
-            bodyBlock->block.stmts.push_back(std::move(assignStmt));
-        }
-
-        // Klausul WHERE
-                // 1. Klausul WHERE + CONTINUE yang aman (Increment dulu sebelum continue!)
-        if (whereCond) {
-            auto ifGuard = std::make_unique<Expr>();
-            ifGuard->kind = Expr::Kind::Unary;
-            ifGuard->unary.op = UnaryOp::Not;
-            ifGuard->unary.expr = cloneExpr(whereCond.get());
-            lowerExpr(ifGuard->unary.expr.get());
-
-            auto guardIfStmt = std::make_unique<Stmt>();
-            guardIfStmt->kind = Stmt::Kind::If;
-            guardIfStmt->if_stmt.cond = std::move(ifGuard);
-
-            auto thenBlock = std::make_unique<Stmt>();
-            thenBlock->kind = Stmt::Kind::Block;
-
-            // PENTING: Increment dulu agar tidak infinite loop saat continue!
-            auto incAssignForContinue = std::make_unique<Expr>();
-            incAssignForContinue->kind = Expr::Kind::Assign;
-            incAssignForContinue->assign.op = AssignOp::Assign;
-            incAssignForContinue->assign.lhs = makeIdentExpr(iterVar);
-
-            auto addExprForCont = std::make_unique<Expr>();
-            addExprForCont->kind = Expr::Kind::Binary;
-            addExprForCont->binary.op = BinaryOp::Add;
-            addExprForCont->binary.lhs = makeIdentExpr(iterVar);
-            addExprForCont->binary.rhs = cloneExpr(stepExpr.get());
-            incAssignForContinue->assign.rhs = std::move(addExprForCont);
-
-            auto incStmtForCont = std::make_unique<Stmt>();
-            incStmtForCont->kind = Stmt::Kind::ExprStmt;
-            incStmtForCont->expr_stmt = std::move(incAssignForContinue);
-            thenBlock->block.stmts.push_back(std::move(incStmtForCont));
-
-            // Baru jalankan continue
-            auto continueStmt = std::make_unique<Stmt>();
-            continueStmt->kind = Stmt::Kind::Continue;
-            thenBlock->block.stmts.push_back(std::move(continueStmt));
-
-            guardIfStmt->if_stmt.then_block = std::move(thenBlock);
-            bodyBlock->block.stmts.push_back(std::move(guardIfStmt));
-        }
-
-        // 2. Masukkan body asli loop
-        if (loopBody) {
-            if (loopBody->kind == Stmt::Kind::Block) {
-                for (auto& child : loopBody->block.stmts) {
-                    bodyBlock->block.stmts.push_back(std::move(child));
-                }
-            } else {
-                bodyBlock->block.stmts.push_back(std::move(loopBody));
+            if (callOp.args.size() == 1) {
+                auto zeroLit = std::make_unique<Expr>();
+                zeroLit->kind = Expr::Kind::Literal;
+                zeroLit->literal = std::make_unique<Literal>();
+                zeroLit->literal->kind = Literal::Kind::Number;
+                zeroLit->literal->value = "0";
+                startExpr = std::move(zeroLit);
+                endExpr = cloneExpr(callOp.args[0].get());
+            } else if (callOp.args.size() >= 2) {
+                startExpr = cloneExpr(callOp.args[0].get());
+                endExpr = cloneExpr(callOp.args[1].get());
             }
+
+            if (callOp.args.size() >= 3) {
+                stepExpr = cloneExpr(callOp.args[2].get());
+            } else {
+                auto oneLit = std::make_unique<Expr>();
+                oneLit->kind = Expr::Kind::Literal;
+                oneLit->literal = std::make_unique<Literal>();
+                oneLit->literal->kind = Literal::Kind::Number;
+                oneLit->literal->value = "1";
+                stepExpr = std::move(oneLit);
+            }
+
+            VarDecl iterDecl;
+            iterDecl.type = hasVarType ? cloneType(varType.get()) : nullptr;
+            if (!iterDecl.type) {
+                iterDecl.type = std::make_unique<Type>();
+                iterDecl.type->base = std::make_unique<QualifiedName>();
+                iterDecl.type->base->parts = {"i32"};
+            }
+            
+            auto limitTypeCopy = cloneType(iterDecl.type.get());
+
+            VarDecl::Item iterItem;
+            iterItem.name = iterVar;
+            iterItem.init = std::move(startExpr);
+            iterDecl.items.push_back(std::move(iterItem));
+
+            auto iterDeclStmt = std::make_unique<Stmt>();
+            iterDeclStmt->kind = Stmt::Kind::VarDecl;
+            iterDeclStmt->var_decl = std::move(iterDecl);
+            desugaredBlock->block.stmts.push_back(std::move(iterDeclStmt));
+
+            VarDecl limitDecl;
+            limitDecl.type = std::move(limitTypeCopy);
+            VarDecl::Item limitItem;
+            limitItem.name = limitVar;
+            limitItem.init = std::move(endExpr);
+            limitDecl.items.push_back(std::move(limitItem));
+
+            auto limitDeclStmt = std::make_unique<Stmt>();
+            limitDeclStmt->kind = Stmt::Kind::VarDecl;
+            limitDeclStmt->var_decl = std::move(limitDecl);
+            desugaredBlock->block.stmts.push_back(std::move(limitDeclStmt));
+
+            auto whileStmt = std::make_unique<Stmt>();
+            whileStmt->kind = Stmt::Kind::While;
+
+            auto condExpr = std::make_unique<Expr>();
+            condExpr->kind = Expr::Kind::Binary;
+            condExpr->binary.op = BinaryOp::Lt;
+            condExpr->binary.lhs = makeIdentExpr(iterVar);
+            condExpr->binary.rhs = makeIdentExpr(limitVar);
+            whileStmt->while_stmt.cond = std::move(condExpr);
+
+            auto bodyBlock = std::make_unique<Stmt>();
+            bodyBlock->kind = Stmt::Kind::Block;
+
+            if (hasVarType) {
+                VarDecl varDecl;
+                varDecl.type = cloneType(varType.get());
+                VarDecl::Item varItem;
+                varItem.name = varName;
+                varItem.init = makeIdentExpr(iterVar);
+                varDecl.items.push_back(std::move(varItem));
+
+                auto varDeclStmt = std::make_unique<Stmt>();
+                varDeclStmt->kind = Stmt::Kind::VarDecl;
+                varDeclStmt->var_decl = std::move(varDecl);
+                bodyBlock->block.stmts.push_back(std::move(varDeclStmt));
+            } else {
+                auto assignExpr = std::make_unique<Expr>();
+                assignExpr->kind = Expr::Kind::Assign;
+                assignExpr->assign.op = AssignOp::Assign;
+                assignExpr->assign.lhs = makeIdentExpr(varName);
+                assignExpr->assign.rhs = makeIdentExpr(iterVar);
+
+                auto assignStmt = std::make_unique<Stmt>();
+                assignStmt->kind = Stmt::Kind::ExprStmt;
+                assignStmt->expr_stmt = std::move(assignExpr);
+                bodyBlock->block.stmts.push_back(std::move(assignStmt));
+            }
+
+            if (whereCond) {
+                auto ifGuard = std::make_unique<Expr>();
+                ifGuard->kind = Expr::Kind::Unary;
+                ifGuard->unary.op = UnaryOp::Not;
+                ifGuard->unary.expr = cloneExpr(whereCond.get());
+                lowerExpr(ifGuard->unary.expr.get());
+
+                auto guardIfStmt = std::make_unique<Stmt>();
+                guardIfStmt->kind = Stmt::Kind::If;
+                guardIfStmt->if_stmt.cond = std::move(ifGuard);
+
+                auto thenBlock = std::make_unique<Stmt>();
+                thenBlock->kind = Stmt::Kind::Block;
+
+                auto incAssignForContinue = std::make_unique<Expr>();
+                incAssignForContinue->kind = Expr::Kind::Assign;
+                incAssignForContinue->assign.op = AssignOp::Assign;
+                incAssignForContinue->assign.lhs = makeIdentExpr(iterVar);
+
+                auto addExprForCont = std::make_unique<Expr>();
+                addExprForCont->kind = Expr::Kind::Binary;
+                addExprForCont->binary.op = BinaryOp::Add;
+                addExprForCont->binary.lhs = makeIdentExpr(iterVar);
+                addExprForCont->binary.rhs = cloneExpr(stepExpr.get());
+                incAssignForContinue->assign.rhs = std::move(addExprForCont);
+
+                auto incStmtForCont = std::make_unique<Stmt>();
+                incStmtForCont->kind = Stmt::Kind::ExprStmt;
+                incStmtForCont->expr_stmt = std::move(incAssignForContinue);
+                thenBlock->block.stmts.push_back(std::move(incStmtForCont));
+
+                auto continueStmt = std::make_unique<Stmt>();
+                continueStmt->kind = Stmt::Kind::Continue;
+                thenBlock->block.stmts.push_back(std::move(continueStmt));
+
+                guardIfStmt->if_stmt.then_block = std::move(thenBlock);
+                bodyBlock->block.stmts.push_back(std::move(guardIfStmt));
+            }
+
+            if (loopBody) {
+                if (loopBody->kind == Stmt::Kind::Block) {
+                    for (auto& child : loopBody->block.stmts) {
+                        bodyBlock->block.stmts.push_back(std::move(child));
+                    }
+                } else {
+                    bodyBlock->block.stmts.push_back(std::move(loopBody));
+                }
+            }
+
+            auto incAssign = std::make_unique<Expr>();
+            incAssign->kind = Expr::Kind::Assign;
+            incAssign->assign.op = AssignOp::Assign;
+            incAssign->assign.lhs = makeIdentExpr(iterVar);
+
+            auto addExpr = std::make_unique<Expr>();
+            addExpr->kind = Expr::Kind::Binary;
+            addExpr->binary.op = BinaryOp::Add;
+            addExpr->binary.lhs = makeIdentExpr(iterVar);
+            addExpr->binary.rhs = std::move(stepExpr);
+            incAssign->assign.rhs = std::move(addExpr);
+
+            auto incStmt = std::make_unique<Stmt>();
+            incStmt->kind = Stmt::Kind::ExprStmt;
+            incStmt->expr_stmt = std::move(incAssign);
+            bodyBlock->block.stmts.push_back(std::move(incStmt));
+
+            whileStmt->while_stmt.body = std::move(bodyBlock);
+            desugaredBlock->block.stmts.push_back(std::move(whileStmt));
+
+            *stmt = std::move(*desugaredBlock);
+            lowerStmt(stmt);
         }
-
-        // 3. Increment normal di akhir loop (untuk iterasi yang lolos where)
-        auto incAssign = std::make_unique<Expr>();
-        incAssign->kind = Expr::Kind::Assign;
-        incAssign->assign.op = AssignOp::Assign;
-        incAssign->assign.lhs = makeIdentExpr(iterVar);
-
-        auto addExpr = std::make_unique<Expr>();
-        addExpr->kind = Expr::Kind::Binary;
-        addExpr->binary.op = BinaryOp::Add;
-        addExpr->binary.lhs = makeIdentExpr(iterVar);
-        addExpr->binary.rhs = std::move(stepExpr);
-        incAssign->assign.rhs = std::move(addExpr);
-
-        auto incStmt = std::make_unique<Stmt>();
-        incStmt->kind = Stmt::Kind::ExprStmt;
-        incStmt->expr_stmt = std::move(incAssign);
-        bodyBlock->block.stmts.push_back(std::move(incStmt));
-
-        whileStmt->while_stmt.body = std::move(bodyBlock);
-        desugaredBlock->block.stmts.push_back(std::move(whileStmt));
-
-        *stmt = std::move(*desugaredBlock);
-        lowerStmt(stmt);
     }
-}
 
     TypeModifier cloneTypeModifier(const TypeModifier& src) const {
         TypeModifier dst;
@@ -1019,7 +981,7 @@ void lowerForInStmt(Stmt* stmt) {
         }
     }
 
-        void lowerStmtList(std::vector<std::unique_ptr<Stmt>>& stmts) {
+    void lowerStmtList(std::vector<std::unique_ptr<Stmt>>& stmts) {
         std::vector<std::unique_ptr<Stmt>> expanded;
         expanded.reserve(stmts.size());
 
@@ -1066,8 +1028,6 @@ void lowerForInStmt(Stmt* stmt) {
 
             lowerStmt(s.get());
             if (s->kind == Stmt::Kind::Block && !prefixNeedsIsolating(s.get())) {
-                // Jika lowerStmt mengubah statement (misal ExprStmt/Return dengan coalesce) menjadi Block,
-                // ratakan isinya langsung ke daftar statement blok induk
                 for (auto& child : s->block.stmts) {
                     expanded.push_back(std::move(child));
                 }
@@ -1082,7 +1042,6 @@ void lowerForInStmt(Stmt* stmt) {
     bool prefixNeedsIsolating(Stmt* s) const {
         return s && s->kind == Stmt::Kind::Block && false;
     }
-
 
     std::unique_ptr<Expr> cloneExpr(const Expr* src) const {
         if (!src) return nullptr;
@@ -1213,13 +1172,9 @@ void lowerForInStmt(Stmt* stmt) {
         }
     }
 
-    // -------------------------------------------------------------
-    // 1. Lowering Expr::Kind::New (Alokasi Tunggal & Array of Pointers)
-    // -------------------------------------------------------------
     void lowerNewExpr(Expr* expr) {
         if (!expr || expr->kind != Expr::Kind::New) return;
 
-        // Resolusi nama tipe
         if (expr->new_expr.type && !expr->new_expr.type->parts.empty()) {
             std::string resolved = resolveQualifiedParts(expr->new_expr.type->parts);
             expr->new_expr.type->parts = {resolved};
@@ -1237,7 +1192,6 @@ void lowerForInStmt(Stmt* stmt) {
         bool isArrayAlloc = !expr->new_expr.array_dims.empty();
 
         if (!isArrayAlloc) {
-            // --- ALOKASI TUNGGAL (`new T`) ---
             auto targetTypeObj = std::make_unique<Type>();
             targetTypeObj->base = std::make_unique<QualifiedName>();
             targetTypeObj->base->parts = {typeName.empty() ? "ptr" : typeName};
@@ -1259,7 +1213,6 @@ void lowerForInStmt(Stmt* stmt) {
             callOp.args.push_back(std::move(sizeLit));
             callAlloc->postfix.ops.push_back(std::move(callOp));
 
-            // Cast ke T*
             auto castExpr = std::make_unique<Expr>();
             castExpr->kind = Expr::Kind::Cast;
             castExpr->cast.base = std::move(callAlloc);
@@ -1274,25 +1227,19 @@ void lowerForInStmt(Stmt* stmt) {
 
             *expr = std::move(*castExpr);
         } else {
-            // --- ALOKASI ARRAY MENGGUNAKAN __qalloc_array ---
-            // 1. Ambil ukuran tipe dasar elemen (misal: sizeof(int) = 4)
             auto targetTypeObj = std::make_unique<Type>();
             targetTypeObj->base = std::make_unique<QualifiedName>();
             targetTypeObj->base->parts = {typeName.empty() ? "ptr" : typeName};
             size_t baseSize = sizeofType(targetTypeObj.get());
 
-            // 2. Buat pemanggilan fungsi: __qalloc_array(dim, baseSize)
             auto callAllocArray = std::make_unique<Expr>();
             callAllocArray->kind = Expr::Kind::Postfix;
             callAllocArray->postfix.base = makeIdentExpr("__qalloc_array", false);
 
             Expr::PostfixOp callOp;
             callOp.kind = Expr::PostfixOp::Kind::Call;
-
-            // Argumen 1: Jumlah dimensi / elemen (misal: 3 dari [3])
             callOp.args.push_back(cloneExpr(expr->new_expr.array_dims[0].get()));
 
-            // Argumen 2: Ukuran byte per elemen
             auto sizeLit = std::make_unique<Expr>();
             sizeLit->kind = Expr::Kind::Literal;
             sizeLit->literal = std::make_unique<Literal>();
@@ -1302,7 +1249,6 @@ void lowerForInStmt(Stmt* stmt) {
 
             callAllocArray->postfix.ops.push_back(std::move(callOp));
 
-            // 3. Cast hasilnya ke T** (Array of Pointers)
             auto castExpr = std::make_unique<Expr>();
             castExpr->kind = Expr::Kind::Cast;
             castExpr->cast.base = std::move(callAllocArray);
@@ -1325,40 +1271,31 @@ void lowerForInStmt(Stmt* stmt) {
         }
     }
 
-    // -------------------------------------------------------------
-    // 2. Lowering Stmt::Kind::Drop (Dealokasi __qfree, Wipe, & Set ke Null)
-    // -------------------------------------------------------------
     void lowerDropStmt(Stmt* stmt) {
         if (!stmt || stmt->kind != Stmt::Kind::Drop) return;
 
-        // Ambil nama identier jika target drop adalah variabel langsung
         std::string targetVarName = "";
         if (stmt->drop_stmt.expr && stmt->drop_stmt.expr->kind == Expr::Kind::Ident &&
             stmt->drop_stmt.expr->ident && !stmt->drop_stmt.expr->ident->parts.empty()) {
             targetVarName = stmt->drop_stmt.expr->ident->parts.back();
         }
 
-        // Buat salinan ekspresi untuk free, wipe, dan assignment null
         auto targetExpr1 = cloneExpr(stmt->drop_stmt.expr.get());
         auto targetExpr2 = cloneExpr(stmt->drop_stmt.expr.get());
 
         lowerExpr(stmt->drop_stmt.expr.get());
 
-        // --- Gabungkan ke dalam Stmt::Block ---
         auto blockStmt = std::make_unique<Stmt>();
         blockStmt->kind = Stmt::Kind::Block;
 
-        // Cek apakah struct ini memiliki destructor
         std::string stType = inferExprStructType(stmt->drop_stmt.expr.get());
         if (!stType.empty() && struct_has_dtor_.count(stType) && !targetVarName.empty()) {
-            // Panggil destructor sebelum memori dilepaskan
             auto dtorCall = makeDestructCallStmt(targetVarName, stType);
             blockStmt->block.stmts.push_back(std::move(dtorCall));
             *stmt = std::move(*blockStmt);
             return;
         }
 
-        // --- Statement 1: __qfree(expr) ---
         auto freeCall = std::make_unique<Expr>();
         freeCall->kind = Expr::Kind::Postfix;
         freeCall->postfix.base = makeIdentExpr("__qfree", false);
@@ -1373,7 +1310,6 @@ void lowerForInStmt(Stmt* stmt) {
         freeStmt->expr_stmt = std::move(freeCall);
         blockStmt->block.stmts.push_back(std::move(freeStmt));
 
-        // --- Statement 2: __qwipe(expr, size) ---
         auto wipeCall = std::make_unique<Expr>();
         wipeCall->kind = Expr::Kind::Postfix;
         wipeCall->postfix.base = makeIdentExpr("__qwipe", false);
@@ -1396,7 +1332,6 @@ void lowerForInStmt(Stmt* stmt) {
         wipeStmt->expr_stmt = std::move(wipeCall);
         blockStmt->block.stmts.push_back(std::move(wipeStmt));
 
-        // --- Statement 3: expr = null ---
         auto assignExpr = std::make_unique<Expr>();
         assignExpr->kind = Expr::Kind::Assign;
         assignExpr->assign.op = AssignOp::Assign;
@@ -1411,32 +1346,25 @@ void lowerForInStmt(Stmt* stmt) {
         *stmt = std::move(*blockStmt);
     }
 
-    // -------------------------------------------------------------
-    // 3. Lowering Stmt::Kind::Wipe (Pembersihan memori via __qwipe)
-    // -------------------------------------------------------------
     void lowerWipeStmt(Stmt* stmt) {
         if (!stmt || stmt->kind != Stmt::Kind::Wipe) return;
 
         lowerExpr(stmt->wipe_stmt.expr.get());
 
-        // Mengubah wipe(ptr) menjadi __qwipe(ptr, size)
         auto wipeCall = std::make_unique<Expr>();
         wipeCall->kind = Expr::Kind::Postfix;
         wipeCall->postfix.base = makeIdentExpr("__qwipe", false);
 
         Expr::PostfixOp callOp;
         callOp.kind = Expr::PostfixOp::Kind::Call;
-        
-        // Argumen 1: Pointer yang akan di-wipe
         callOp.args.push_back(std::move(stmt->wipe_stmt.expr));
 
-        // Argumen 2: Ukuran byte default (misal 8 byte atau disesuaikan)
         auto sizeLit = std::make_unique<Expr>();
         sizeLit->kind = Expr::Kind::Literal;
         sizeLit->literal = std::make_unique<Literal>();
         sizeLit->literal->kind = Literal::Kind::Number;
         sizeLit->literal->value = "8"; 
-        callOp.args.push_back(std::size_t(0) == 0 ? std::move(sizeLit) : nullptr); // sesuaikan ukuran
+        callOp.args.push_back(std::move(sizeLit));
 
         wipeCall->postfix.ops.push_back(std::move(callOp));
 
@@ -1556,7 +1484,6 @@ void lowerForInStmt(Stmt* stmt) {
         return dst;
     }
 
-
     std::unique_ptr<Expr> makeIdentExpr(const std::string& name, bool isAbs = false) const {
         auto expr = std::make_unique<Expr>();
         expr->kind = Expr::Kind::Ident;
@@ -1626,30 +1553,7 @@ void lowerForInStmt(Stmt* stmt) {
             return true;
         }
         return false;
-    }    
-
-
-    /*void collectStructFields(StructDef* st, const std::string& mangledStructName) {
-        if (!st) return;
-        auto& fieldList = struct_fields_[mangledStructName];
-        fieldList.clear();
-        for (const auto& mem : st->members) {
-            if (auto vd = dynamic_cast<VarDecl*>(mem.get())) {
-                std::string fType;
-                if (vd->type && vd->type->base && !vd->type->base->parts.empty()) {
-                    std::string joined;
-                    for (size_t i = 0; i < vd->type->base->parts.size(); ++i) {
-                        if (i > 0) joined += "_";
-                        joined += vd->type->base->parts[i];
-                    }
-                    fType = resolveQualifiedParts(vd->type->base->parts);
-                }
-                for (const auto& it : vd->items) {
-                    fieldList.push_back({it.name, fType});
-                }
-            }
-        }
-    }*/
+    }
 
     void collectStructFields(StructDef* st, const std::string& mangledStructName) {
         if (!st) return;
@@ -1657,30 +1561,30 @@ void lowerForInStmt(Stmt* stmt) {
         fieldList.clear();
         std::vector<std::unique_ptr<Node>> composedMembers;
 
-       if (st->base && !st->base->parts.empty()) {
-        std::string ifaceName = resolveQualifiedParts(st->base->parts);
-        auto it = interfaces_.find(ifaceName);
-        if (it != interfaces_.end()) {
-            struct_parent_iface_[mangledStructName] = ifaceName;
-            for (const auto& f : it->second.fields) {
-                std::string fType = (f.type && f.type->base && !f.type->base->parts.empty())
-                    ? resolveQualifiedParts(f.type->base->parts) : "";
-                bool isPtr = isPointerLikeType(f.type.get());
-                size_t arrCnt = arrayElemCount(f.type.get());
-                fieldList.push_back({f.name, fType, isPtr, arrCnt});
+        if (st->base && !st->base->parts.empty()) {
+            std::string ifaceName = resolveQualifiedParts(st->base->parts);
+            auto it = interfaces_.find(ifaceName);
+            if (it != interfaces_.end()) {
+                struct_parent_iface_[mangledStructName] = ifaceName;
+                for (const auto& f : it->second.fields) {
+                    std::string fType = (f.type && f.type->base && !f.type->base->parts.empty())
+                        ? resolveQualifiedParts(f.type->base->parts) : "";
+                    bool isPtr = isPointerLikeType(f.type.get());
+                    size_t arrCnt = arrayElemCount(f.type.get());
+                    fieldList.push_back({f.name, fType, isPtr, arrCnt});
 
-                VarDecl injectedField;
-                injectedField.visibility = Visibility::Public;
-                injectedField.type = cloneType(f.type.get());
-                VarDecl::Item item;
-                item.name = f.name;
-                injectedField.items.push_back(std::move(item));
-                composedMembers.push_back(std::make_unique<VarDecl>(std::move(injectedField)));
+                    VarDecl injectedField;
+                    injectedField.visibility = Visibility::Public;
+                    injectedField.type = cloneType(f.type.get());
+                    VarDecl::Item item;
+                    item.name = f.name;
+                    injectedField.items.push_back(std::move(item));
+                    composedMembers.push_back(std::make_unique<VarDecl>(std::move(injectedField)));
+                }
             }
         }
-       }
-        
-        for (const auto& mem : st->members) {
+
+        for (auto& mem : st->members) {
             if (auto vd = dynamic_cast<VarDecl*>(mem.get())) {
                 std::string fType = (vd->type && vd->type->base && !vd->type->base->parts.empty())
                     ? resolveQualifiedParts(vd->type->base->parts) : "";
@@ -1689,259 +1593,248 @@ void lowerForInStmt(Stmt* stmt) {
                 for (const auto& it : vd->items) {
                     fieldList.push_back({it.name, fType, isPtr, arrCnt});
                 }
-               
             }
             composedMembers.push_back(std::move(mem));
         }
         st->members = std::move(composedMembers);
     }
 
-bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
-    if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
-        return false;
-    }
-    if (!assignExpr->assign.lhs || assignExpr->assign.lhs->kind != Expr::Kind::Ident ||
-        !assignExpr->assign.lhs->ident || assignExpr->assign.lhs->ident->parts.empty()) {
-        return false;
-    }
+    bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
+        if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
+            return false;
+        }
+        if (!assignExpr->assign.lhs || assignExpr->assign.lhs->kind != Expr::Kind::Ident ||
+            !assignExpr->assign.lhs->ident || assignExpr->assign.lhs->ident->parts.empty()) {
+            return false;
+        }
 
-    const std::string& varName = assignExpr->assign.lhs->ident->parts.back();
-    auto it = var_interface_types_.find(varName);
-    if (it == var_interface_types_.end()) return false;
+        const std::string& varName = assignExpr->assign.lhs->ident->parts.back();
+        auto it = var_interface_types_.find(varName);
+        if (it == var_interface_types_.end()) return false;
 
-    const std::string& ifaceName = it->second;
-    std::string rhsStruct = inferExprStructType(assignExpr->assign.rhs.get());
-    if (rhsStruct.empty()) return false;
+        const std::string& ifaceName = it->second;
+        std::string rhsStruct = inferExprStructType(assignExpr->assign.rhs.get());
+        if (rhsStruct.empty()) return false;
 
-    std::string resolvedStruct = resolveKnownStructName(rhsStruct);
-    if (!resolvedStruct.empty()) rhsStruct = resolvedStruct;
+        std::string resolvedStruct = resolveKnownStructName(rhsStruct);
+        if (!resolvedStruct.empty()) rhsStruct = resolvedStruct;
 
-    // 1. obj.data = <rhs>
-    auto setData = std::make_unique<Expr>();
-    setData->kind = Expr::Kind::Assign;
-    setData->assign.op = AssignOp::Assign;
+        auto setData = std::make_unique<Expr>();
+        setData->kind = Expr::Kind::Assign;
+        setData->assign.op = AssignOp::Assign;
 
-    auto lhsData = std::make_unique<Expr>();
-    lhsData->kind = Expr::Kind::Postfix;
-    lhsData->postfix.base = makeIdentExpr(varName, false);
-    Expr::PostfixOp dataOp;
-    dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
-    dataOp.name = "data";
-    lhsData->postfix.ops.push_back(std::move(dataOp));
+        auto lhsData = std::make_unique<Expr>();
+        lhsData->kind = Expr::Kind::Postfix;
+        lhsData->postfix.base = makeIdentExpr(varName, false);
+        Expr::PostfixOp dataOp;
+        dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        dataOp.name = "data";
+        lhsData->postfix.ops.push_back(std::move(dataOp));
 
-    setData->assign.lhs = std::move(lhsData);
-    setData->assign.rhs = cloneExpr(assignExpr->assign.rhs.get());
+        setData->assign.lhs = std::move(lhsData);
+        setData->assign.rhs = cloneExpr(assignExpr->assign.rhs.get());
 
-    auto stData = std::make_unique<Stmt>();
-    stData->kind = Stmt::Kind::ExprStmt;
-    stData->expr_stmt = std::move(setData);
-    outStmts.push_back(std::move(stData));
+        auto stData = std::make_unique<Stmt>();
+        stData->kind = Stmt::Kind::ExprStmt;
+        stData->expr_stmt = std::move(setData);
+        outStmts.push_back(std::move(stData));
 
-    // 2. obj.vtable = &<Struct>_<Iface>_vtable
-    auto setVtable = std::make_unique<Expr>();
-    setVtable->kind = Expr::Kind::Assign;
-    setVtable->assign.op = AssignOp::Assign;
+        auto setVtable = std::make_unique<Expr>();
+        setVtable->kind = Expr::Kind::Assign;
+        setVtable->assign.op = AssignOp::Assign;
 
-    auto lhsVt = std::make_unique<Expr>();
-    lhsVt->kind = Expr::Kind::Postfix;
-    lhsVt->postfix.base = makeIdentExpr(varName, false);
-    Expr::PostfixOp vtOp;
-    vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
-    vtOp.name = "vtable";
-    lhsVt->postfix.ops.push_back(std::move(vtOp));
+        auto lhsVt = std::make_unique<Expr>();
+        lhsVt->kind = Expr::Kind::Postfix;
+        lhsVt->postfix.base = makeIdentExpr(varName, false);
+        Expr::PostfixOp vtOp;
+        vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        vtOp.name = "vtable";
+        lhsVt->postfix.ops.push_back(std::move(vtOp));
 
-    auto vtRef = std::make_unique<Expr>();
-    vtRef->kind = Expr::Kind::Unary;
-    vtRef->unary.op = UnaryOp::Ref;
-    vtRef->unary.expr = makeIdentExpr(rhsStruct + "_" + ifaceName + "_vtable", false);
+        auto vtRef = std::make_unique<Expr>();
+        vtRef->kind = Expr::Kind::Unary;
+        vtRef->unary.op = UnaryOp::Ref;
+        vtRef->unary.expr = makeIdentExpr(rhsStruct + "_" + ifaceName + "_vtable", false);
 
-    setVtable->assign.lhs = std::move(lhsVt);
-    setVtable->assign.rhs = std::move(vtRef);
+        setVtable->assign.lhs = std::move(lhsVt);
+        setVtable->assign.rhs = std::move(vtRef);
 
-    auto stVt = std::make_unique<Stmt>();
-    stVt->kind = Stmt::Kind::ExprStmt;
-    stVt->expr_stmt = std::move(setVtable);
-    outStmts.push_back(std::move(stVt));
+        auto stVt = std::make_unique<Stmt>();
+        stVt->kind = Stmt::Kind::ExprStmt;
+        stVt->expr_stmt = std::move(setVtable);
+        outStmts.push_back(std::move(stVt));
 
-    return true;
-}
-
-bool tryLowerInterfaceMethodCall(Expr* postfixExpr) {
-    if (!postfixExpr || postfixExpr->kind != Expr::Kind::Postfix) return false;
-    if (!postfixExpr->postfix.base || postfixExpr->postfix.base->kind != Expr::Kind::Ident ||
-        !postfixExpr->postfix.base->ident || postfixExpr->postfix.base->ident->parts.empty()) {
-        return false;
-    }
-    if (postfixExpr->postfix.ops.size() < 2) return false;
-
-    const std::string& varName = postfixExpr->postfix.base->ident->parts.back();
-    auto it = var_interface_types_.find(varName);
-    if (it == var_interface_types_.end()) return false;
-
-    const std::string& ifaceName = it->second;
-    const auto& memOp = postfixExpr->postfix.ops[0];
-    auto& callOp = postfixExpr->postfix.ops[1];
-
-    if (memOp.kind != Expr::PostfixOp::Kind::MemberAccess || callOp.kind != Expr::PostfixOp::Kind::Call) {
-        return false;
+        return true;
     }
 
-    // Argumen pertama selalu data pointer (`obj.data`)
-    auto dataAccess = std::make_unique<Expr>();
-    dataAccess->kind = Expr::Kind::Postfix;
-    dataAccess->postfix.base = makeIdentExpr(varName, false);
-    Expr::PostfixOp dataOp;
-    dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
-    dataOp.name = "data";
-    dataAccess->postfix.ops.push_back(std::move(dataOp));
+    bool tryLowerInterfaceMethodCall(Expr* postfixExpr) {
+        if (!postfixExpr || postfixExpr->kind != Expr::Kind::Postfix) return false;
+        if (!postfixExpr->postfix.base || postfixExpr->postfix.base->kind != Expr::Kind::Ident ||
+            !postfixExpr->postfix.base->ident || postfixExpr->postfix.base->ident->parts.empty()) {
+            return false;
+        }
+        if (postfixExpr->postfix.ops.size() < 2) return false;
 
-    std::vector<std::unique_ptr<Expr>> newArgs;
-    newArgs.push_back(std::move(dataAccess));
-    for (auto& a : callOp.args) {
-        newArgs.push_back(std::move(a));
+        const std::string& varName = postfixExpr->postfix.base->ident->parts.back();
+        auto it = var_interface_types_.find(varName);
+        if (it == var_interface_types_.end()) return false;
+
+        const std::string& ifaceName = it->second;
+        const auto& memOp = postfixExpr->postfix.ops[0];
+        auto& callOp = postfixExpr->postfix.ops[1];
+
+        if (memOp.kind != Expr::PostfixOp::Kind::MemberAccess || callOp.kind != Expr::PostfixOp::Kind::Call) {
+            return false;
+        }
+
+        auto dataAccess = std::make_unique<Expr>();
+        dataAccess->kind = Expr::Kind::Postfix;
+        dataAccess->postfix.base = makeIdentExpr(varName, false);
+        Expr::PostfixOp dataOp;
+        dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        dataOp.name = "data";
+        dataAccess->postfix.ops.push_back(std::move(dataOp));
+
+        std::vector<std::unique_ptr<Expr>> newArgs;
+        newArgs.push_back(std::move(dataAccess));
+        for (auto& a : callOp.args) {
+            newArgs.push_back(std::move(a));
+        }
+
+        auto vtAccess = std::make_unique<Expr>();
+        vtAccess->kind = Expr::Kind::Postfix;
+        vtAccess->postfix.base = makeIdentExpr(varName, false);
+        Expr::PostfixOp vtOp;
+        vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        vtOp.name = "vtable";
+        vtAccess->postfix.ops.push_back(std::move(vtOp));
+
+        auto vtCast = std::make_unique<Expr>();
+        vtCast->kind = Expr::Kind::Cast;
+        vtCast->cast.base = std::move(vtAccess);
+
+        auto vtPtrType = makeNamedValueType(ifaceName + "_VTable");
+        TypeModifier pMod;
+        pMod.kind = TypeModifier::Kind::Pointer;
+        vtPtrType->modifiers.push_back(std::move(pMod));
+        vtCast->cast.target = std::move(vtPtrType);
+
+        auto fnPtrAccess = std::make_unique<Expr>();
+        fnPtrAccess->kind = Expr::Kind::Postfix;
+        fnPtrAccess->postfix.base = std::move(vtCast);
+        Expr::PostfixOp arrowOp;
+        arrowOp.kind = Expr::PostfixOp::Kind::Arrow;
+        arrowOp.name = memOp.name;
+        fnPtrAccess->postfix.ops.push_back(std::move(arrowOp));
+        lowerArrowInPostfix(fnPtrAccess.get());
+
+        auto newCall = std::make_unique<Expr>();
+        newCall->kind = Expr::Kind::Postfix;
+        newCall->postfix.base = std::move(fnPtrAccess);
+
+        Expr::PostfixOp finalCallOp;
+        finalCallOp.kind = Expr::PostfixOp::Kind::Call;
+        finalCallOp.args = std::move(newArgs);
+        newCall->postfix.ops.push_back(std::move(finalCallOp));
+
+        if (postfixExpr->postfix.ops.size() == 2) {
+            *postfixExpr = std::move(*newCall);
+        } else {
+            postfixExpr->postfix.base = std::move(newCall);
+            postfixExpr->postfix.ops.erase(postfixExpr->postfix.ops.begin(), postfixExpr->postfix.ops.begin() + 2);
+        }
+
+        return true;
     }
 
-    // Akses vtable: ((<Iface>_VTable*)obj.vtable)-><methodName>
-    auto vtAccess = std::make_unique<Expr>();
-    vtAccess->kind = Expr::Kind::Postfix;
-    vtAccess->postfix.base = makeIdentExpr(varName, false);
-    Expr::PostfixOp vtOp;
-    vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
-    vtOp.name = "vtable";
-    vtAccess->postfix.ops.push_back(std::move(vtOp));
-
-    auto vtCast = std::make_unique<Expr>();
-    vtCast->kind = Expr::Kind::Cast;
-    vtCast->cast.base = std::move(vtAccess);
-
-    auto vtPtrType = makeNamedValueType(ifaceName + "_VTable");
-    TypeModifier pMod;
-    pMod.kind = TypeModifier::Kind::Pointer;
-    vtPtrType->modifiers.push_back(std::move(pMod));
-    vtCast->cast.target = std::move(vtPtrType);
-
-    auto fnPtrAccess = std::make_unique<Expr>();
-    fnPtrAccess->kind = Expr::Kind::Postfix;
-    fnPtrAccess->postfix.base = std::move(vtCast);
-    Expr::PostfixOp arrowOp;
-    arrowOp.kind = Expr::PostfixOp::Kind::Arrow;
-    arrowOp.name = memOp.name;
-    fnPtrAccess->postfix.ops.push_back(std::move(arrowOp));
-    lowerArrowInPostfix(fnPtrAccess.get());
-
-    // Bangun ekspresi call baru
-    auto newCall = std::make_unique<Expr>();
-    newCall->kind = Expr::Kind::Postfix;
-    newCall->postfix.base = std::move(fnPtrAccess);
-
-    Expr::PostfixOp finalCallOp;
-    finalCallOp.kind = Expr::PostfixOp::Kind::Call;
-    finalCallOp.args = std::move(newArgs);
-    newCall->postfix.ops.push_back(std::move(finalCallOp));
-
-    if (postfixExpr->postfix.ops.size() == 2) {
-        *postfixExpr = std::move(*newCall);
-    } else {
-        postfixExpr->postfix.base = std::move(newCall);
-        postfixExpr->postfix.ops.erase(postfixExpr->postfix.ops.begin(), postfixExpr->postfix.ops.begin() + 2);
+    std::unique_ptr<Type> makePtrType() const {
+        auto t = std::make_unique<Type>();
+        t->base = std::make_unique<QualifiedName>();
+        t->base->parts = {"ptr"};
+        return t;
     }
 
-    return true;
-}
+    std::unique_ptr<Type> makeNamedValueType(const std::string& typeName) const {
+        auto t = std::make_unique<Type>();
+        t->base = std::make_unique<QualifiedName>();
+        t->base->parts = {typeName};
+        return t;
+    }
 
+    void emitInterfaceSupportDecls(const InterfaceMeta& meta, std::vector<std::unique_ptr<Node>>& outDecls) {
+        if (!emitted_iface_support_.insert(meta.name).second) return;
 
-std::unique_ptr<Type> makePtrType() const {
-    auto t = std::make_unique<Type>();
-    t->base = std::make_unique<QualifiedName>();
-    t->base->parts = {"ptr"};
-    return t;
-}
+        auto fatSt = std::make_unique<StructDef>();
+        fatSt->visibility = Visibility::Public;
+        fatSt->name = std::make_unique<QualifiedName>();
+        fatSt->name->parts = {meta.name + "__FatPtr"};
 
-std::unique_ptr<Type> makeNamedValueType(const std::string& typeName) const {
-    auto t = std::make_unique<Type>();
-    t->base = std::make_unique<QualifiedName>();
-    t->base->parts = {typeName};
-    return t;
-}
+        auto addFieldToStruct = [&](StructDef* target, const std::string& fieldName, std::unique_ptr<Type> fType) {
+            VarDecl vd;
+            vd.visibility = Visibility::Public;
+            vd.type = std::move(fType);
+            VarDecl::Item item;
+            item.name = fieldName;
+            vd.items.push_back(std::move(item));
+            target->members.push_back(std::make_unique<VarDecl>(std::move(vd)));
+        };
 
-void emitInterfaceSupportDecls(const InterfaceMeta& meta, std::vector<std::unique_ptr<Node>>& outDecls) {
-    if (!emitted_iface_support_.insert(meta.name).second) return;
+        addFieldToStruct(fatSt.get(), "data", makePtrType());
+        addFieldToStruct(fatSt.get(), "vtable", makePtrType());
+        struct_fields_[meta.name + "__FatPtr"] = {
+            {"data", "ptr", true, 1},
+            {"vtable", "ptr", true, 1}
+        };
+        outDecls.push_back(std::move(fatSt));
 
-    // 1. <Iface>__FatPtr { ptr data; ptr vtable; }
-    auto fatSt = std::make_unique<StructDef>();
-    fatSt->visibility = Visibility::Public;
-    fatSt->name = std::make_unique<QualifiedName>();
-    fatSt->name->parts = {meta.name + "__FatPtr"};
+        auto vtSt = std::make_unique<StructDef>();
+        vtSt->visibility = Visibility::Public;
+        vtSt->name = std::make_unique<QualifiedName>();
+        vtSt->name->parts = {meta.name + "_VTable"};
 
-    auto addFieldToStruct = [&](StructDef* target, const std::string& fieldName, std::unique_ptr<Type> fType) {
-        VarDecl vd;
-        vd.visibility = Visibility::Public;
-        vd.type = std::move(fType);
+        std::vector<StructFieldMeta> vtFieldMeta;
+        for (const auto& m : meta.methods) {
+            addFieldToStruct(vtSt.get(), m.name, makePtrType());
+            vtFieldMeta.push_back({m.name, "ptr", true, 1});
+        }
+        struct_fields_[meta.name + "_VTable"] = std::move(vtFieldMeta);
+        outDecls.push_back(std::move(vtSt));
+    }
+
+    void emitStructVtableInstance(
+        const std::string& mangledStructName,
+        const std::string& ifaceName,
+        std::vector<std::unique_ptr<Node>>& outDecls
+    ) {
+        auto it = interfaces_.find(ifaceName);
+        if (it == interfaces_.end()) return;
+
+        emitInterfaceSupportDecls(it->second, outDecls);
+
+        auto initExpr = std::make_unique<Expr>();
+        initExpr->kind = Expr::Kind::StructInit;
+        initExpr->struct_init.type_name = makeNamedValueType(ifaceName + "_VTable");
+
+        for (const auto& m : it->second.methods) {
+            auto fnAddr = std::make_unique<Expr>();
+            fnAddr->kind = Expr::Kind::Unary;
+            fnAddr->unary.op = UnaryOp::Ref;
+            fnAddr->unary.expr = makeIdentExpr(mangledStructName + "_" + m.name, false);
+
+            initExpr->struct_init.fields.push_back({m.name, std::move(fnAddr)});
+        }
+
+        VarDecl vtVar;
+        vtVar.visibility = Visibility::Public;
+        vtVar.type = makeNamedValueType(ifaceName + "_VTable");
+
         VarDecl::Item item;
-        item.name = fieldName;
-        vd.items.push_back(std::move(item));
-        target->members.push_back(std::make_unique<VarDecl>(std::move(vd)));
-    };
+        item.name = mangledStructName + "_" + ifaceName + "_vtable";
+        item.init = std::move(initExpr);
+        vtVar.items.push_back(std::move(item));
 
-    addFieldToStruct(fatSt.get(), "data", makePtrType());
-    addFieldToStruct(fatSt.get(), "vtable", makePtrType());
-    struct_fields_[meta.name + "__FatPtr"] = {
-        {"data", "ptr", true, 1},
-        {"vtable", "ptr", true, 1}
-    };
-    outDecls.push_back(std::move(fatSt));
-
-    // 2. <Iface>_VTable { ptr method1; ptr method2; ... }
-    auto vtSt = std::make_unique<StructDef>();
-    vtSt->visibility = Visibility::Public;
-    vtSt->name = std::make_unique<QualifiedName>();
-    vtSt->name->parts = {meta.name + "_VTable"};
-
-    std::vector<StructFieldMeta> vtFieldMeta;
-    for (const auto& m : meta.methods) {
-        addFieldToStruct(vtSt.get(), m.name, makePtrType());
-        vtFieldMeta.push_back({m.name, "ptr", true, 1});
+        outDecls.push_back(std::make_unique<VarDecl>(std::move(vtVar)));
     }
-    struct_fields_[meta.name + "_VTable"] = std::move(vtFieldMeta);
-    outDecls.push_back(std::move(vtSt));
-}
-
-void emitStructVtableInstance(
-    const std::string& mangledStructName,
-    const std::string& ifaceName,
-    std::vector<std::unique_ptr<Node>>& outDecls
-) {
-    auto it = interfaces_.find(ifaceName);
-    if (it == interfaces_.end()) return;
-
-    emitInterfaceSupportDecls(it->second, outDecls);
-
-    auto initExpr = std::make_unique<Expr>();
-    initExpr->kind = Expr::Kind::StructInit;
-    initExpr->struct_init.type_name = makeNamedValueType(ifaceName + "_VTable");
-
-    for (const auto& m : it->second.methods) {
-        auto fnAddr = std::make_unique<Expr>();
-        fnAddr->kind = Expr::Kind::Unary;
-        fnAddr->unary.op = UnaryOp::Ref;
-        fnAddr->unary.expr = makeIdentExpr(mangledStructName + "_" + m.name, false);
-
-        initExpr->struct_init.fields.push_back({m.name, std::move(fnAddr)});
-    }
-
-    VarDecl vtVar;
-    vtVar.visibility = Visibility::Public;
-    vtVar.type = makeNamedValueType(ifaceName + "_VTable");
-
-    VarDecl::Item item;
-    item.name = mangledStructName + "_" + ifaceName + "_vtable";
-    item.init = std::move(initExpr);
-    vtVar.items.push_back(std::move(item));
-
-    outDecls.push_back(std::make_unique<VarDecl>(std::move(vtVar)));
-}
-
-
 
     void collectNamespaceSymbols(NamespaceDecl* ns, const std::string& fullPrefix) {
         if (!ns) return;
@@ -2030,7 +1923,6 @@ void emitStructVtableInstance(
                 break;
             }
             case Expr::Kind::Postfix: {
-                // 1. Tangani Ns::member atau Ns::func() / Ns::Struct(...) bila di-parse sebagai Postfix
                 if (expr->postfix.base &&
                     expr->postfix.base->kind == Expr::Kind::Ident &&
                     expr->postfix.base->ident &&
@@ -2071,12 +1963,9 @@ void emitStructVtableInstance(
 
                 lowerArrowInPostfix(expr);
                 if (tryLowerInterfaceMethodCall(expr)) {
-    break;
-}
+                    break;
+                }
 
-
-                // 2. Ubah pemanggilan method `obj.meth1(args)` / `ptr->meth1(args)`
-                //    menjadi `<StructMangled>_meth1(&obj, args)` / `<StructMangled>_meth1(ptr, args)`
                 if (expr->postfix.base && expr->postfix.ops.size() >= 2) {
                     for (size_t i = 0; i + 1 < expr->postfix.ops.size(); ++i) {
                         const auto& memOp = expr->postfix.ops[i];
@@ -2177,8 +2066,6 @@ void emitStructVtableInstance(
                     }
                 }
 
-                // 3. Jika panggilan langsung `Data(args)` merujuk ke struct ber-constructor,
-                //    arahkan ke `Data_construct(args)` (atau `Ns_Data_construct(args)`)
                 if (expr->postfix.base &&
                     expr->postfix.base->kind == Expr::Kind::Ident &&
                     expr->postfix.base->ident &&
@@ -2258,11 +2145,11 @@ void emitStructVtableInstance(
                 local_scopes_.pop_back();
                 break;
             case Stmt::Kind::VarDecl:
-                resolveTypeNs(stmt->var_decl.type.get());
                 for (auto& it : stmt->var_decl.items) {
                     recordVarStructType(it.name, stmt->var_decl.type.get());
                     if (!local_scopes_.empty()) local_scopes_.back().insert(it.name);
                 }
+                resolveTypeNs(stmt->var_decl.type.get());
                 for (auto& it : stmt->var_decl.items) {
                     resolveExprNs(it.init.get());
                     for (auto& a : it.args) resolveExprNs(a.get());
@@ -2321,21 +2208,20 @@ void emitStructVtableInstance(
     }
 
     std::unique_ptr<Stmt> makeDestructCallStmt(const std::string& varName, const std::string& structType) {
-    auto callExpr = std::make_unique<Expr>();
-    callExpr->kind = Expr::Kind::Postfix;
-    callExpr->postfix.base = makeIdentExpr(structType + "_destruct", false);
+        auto callExpr = std::make_unique<Expr>();
+        callExpr->kind = Expr::Kind::Postfix;
+        callExpr->postfix.base = makeIdentExpr(structType + "_destruct", false);
 
-    Expr::PostfixOp callOp;
-    callOp.kind = Expr::PostfixOp::Kind::Call;
-    callOp.args.push_back(makeRefExpr(varName)); // Kirim &varName sebagai argumen `this`
-    callExpr->postfix.ops.push_back(std::move(callOp));
+        Expr::PostfixOp callOp;
+        callOp.kind = Expr::PostfixOp::Kind::Call;
+        callOp.args.push_back(makeRefExpr(varName));
+        callExpr->postfix.ops.push_back(std::move(callOp));
 
-    auto stmt = std::make_unique<Stmt>();
-    stmt->kind = Stmt::Kind::ExprStmt;
-    stmt->expr_stmt = std::move(callExpr);
-    return stmt;
-}
-
+        auto stmt = std::make_unique<Stmt>();
+        stmt->kind = Stmt::Kind::ExprStmt;
+        stmt->expr_stmt = std::move(callExpr);
+        return stmt;
+    }
 
     void flattenNodeWithNs(Node* node, std::vector<std::unique_ptr<Node>>& outDecls) {
         if (auto ns = dynamic_cast<NamespaceDecl*>(node)) {
@@ -2397,12 +2283,10 @@ void emitStructVtableInstance(
                 st->name->is_absolute = false;
             }
             collectStructFields(st, mangledStructName);
-
             auto parentIt = struct_parent_iface_.find(mangledStructName);
-if (parentIt != struct_parent_iface_.end()) {
-    emitStructVtableInstance(mangledStructName, parentIt->second, outDecls);
-}
-
+            if (parentIt != struct_parent_iface_.end()) {
+                emitStructVtableInstance(mangledStructName, parentIt->second, outDecls);
+            }
 
             std::vector<std::unique_ptr<Node>> remainingMembers;
             for (auto& mem : st->members) {
@@ -2474,27 +2358,27 @@ if (parentIt != struct_parent_iface_.end()) {
                         local_scopes_.back().insert(p.name);
                     }
                     if (dtorFn->body) resolveStmtNs(dtorFn->body.get());
-                        local_scopes_.clear();
-                        outDecls.push_back(std::move(dtorFn));
-                     }
-                  }
+                    local_scopes_.clear();
+                    outDecls.push_back(std::move(dtorFn));
+                }
+            }
 
-if (st->default_ctor) {
-    auto defCtorFn = lowerConstructorToFunction(st->default_ctor.get(), mangledStructName);
-    if (defCtorFn) {
-        resolveTypeNs(defCtorFn->return_types.get());
-        local_scopes_.clear();
-        local_scopes_.push_back({});
-        for (auto& p : defCtorFn->params) {
-            resolveTypeNs(p.type.get());
-            recordVarStructType(p.name, p.type.get());
-            local_scopes_.back().insert(p.name);
-        }
-        if (defCtorFn->body) resolveStmtNs(defCtorFn->body.get());
-        local_scopes_.clear();
-        outDecls.push_back(std::move(defCtorFn));
-    }
-}
+            if (st->default_ctor) {
+                auto defCtorFn = lowerConstructorToFunction(st->default_ctor.get(), mangledStructName);
+                if (defCtorFn) {
+                    resolveTypeNs(defCtorFn->return_types.get());
+                    local_scopes_.clear();
+                    local_scopes_.push_back({});
+                    for (auto& p : defCtorFn->params) {
+                        resolveTypeNs(p.type.get());
+                        recordVarStructType(p.name, p.type.get());
+                        local_scopes_.back().insert(p.name);
+                    }
+                    if (defCtorFn->body) resolveStmtNs(defCtorFn->body.get());
+                    local_scopes_.clear();
+                    outDecls.push_back(std::move(defCtorFn));
+                }
+            }
         } else if (auto un = dynamic_cast<UnionDef*>(node)) {
             if (un->name && !un->name->parts.empty()) {
                 std::string mUn = qualifyNsName(un->name->parts.back());
@@ -2513,7 +2397,6 @@ if (st->default_ctor) {
             }
             for (auto& it : en->items) resolveExprNs(it.value.get());
         } else if (auto vd = dynamic_cast<VarDecl*>(node)) {
-            resolveTypeNs(vd->type.get());
             for (auto& it : vd->items) {
                 if (!currentNsPrefix().empty()) {
                     it.name = qualifyNsName(it.name);
@@ -2523,6 +2406,7 @@ if (st->default_ctor) {
                 resolveExprNs(it.init.get());
                 for (auto& a : it.args) resolveExprNs(a.get());
             }
+            resolveTypeNs(vd->type.get());
         }
     }
 
@@ -2544,16 +2428,41 @@ public:
         var_struct_types_.clear();
         func_return_struct_types_.clear();
         interfaces_.clear();
-struct_parent_iface_.clear();
-var_interface_types_.clear();
-emitted_iface_support_.clear();
+        struct_parent_iface_.clear();
+        var_interface_types_.clear();
+        emitted_iface_support_.clear();
 
-
-        // Pass 1: Kumpulkan fungsi throws, simbol namespace, serta metadata struct/field/method/ctor
         for (auto& node : program->decls) {
             if (auto func = dynamic_cast<Function*>(node.get())) {
                 if (func->is_throws && func->name && !func->name->parts.empty()) {
                     throwing_functions.insert(func->name->parts.back());
+                }
+            } else if (auto iface = dynamic_cast<InterfaceDef*>(node.get())) {
+                if (iface->name && !iface->name->parts.empty()) {
+                    std::string ifaceName = iface->name->parts.back();
+                    InterfaceMeta meta;
+                    meta.name = ifaceName;
+                    for (const auto& f : iface->fields) {
+                        UnionDef::Field uf;
+                        uf.type = cloneType(f.type.get());
+                        uf.name = f.name;
+                        meta.fields.push_back(std::move(uf));
+                    }
+                    for (const auto& m : iface->methods) {
+                        InterfaceMethodMeta mm;
+                        mm.name = m.name;
+                        mm.mangledReturnType = (m.return_types && m.return_types->base && !m.return_types->base->parts.empty())
+                            ? resolveQualifiedParts(m.return_types->base->parts) : "void";
+                        mm.is_const = m.is_const;
+                        mm.is_throws = m.is_throws;
+                        for (const auto& p : m.params) {
+                            std::string pt = (p.type && p.type->base && !p.type->base->parts.empty())
+                                ? resolveQualifiedParts(p.type->base->parts) : "";
+                            mm.paramTypes.push_back(pt);
+                        }
+                        meta.methods.push_back(std::move(mm));
+                    }
+                    interfaces_[ifaceName] = std::move(meta);
                 }
             } else if (auto st = dynamic_cast<StructDef*>(node.get())) {
                 if (st->name && !st->name->parts.empty()) {
@@ -2580,34 +2489,9 @@ emitted_iface_support_.clear();
                         en->underlying_type ? sizeofType(en->underlying_type.get()) : 4;
             } else if (auto ns = dynamic_cast<NamespaceDecl*>(node.get())) {
                 collectNamespaceSymbols(ns, "");
-            } else if (auto iface = dynamic_cast<InterfaceDef*>(node.get())) {
-    if (iface->name && !iface->name->parts.empty()) {
-        std::string ifaceName = iface->name->parts.back();
-        InterfaceMeta meta;
-        meta.name = ifaceName;
-        for (const auto& f : iface->fields) {
-            meta.fields.push_back({f.name, cloneType(f.type.get())});
-        }
-        for (const auto& m : iface->methods) {
-            InterfaceMethodMeta mm;
-            mm.name = m.name;
-            mm.mangledReturnType = (m.return_types && m.return_types->base && !m.return_types->base->parts.empty())
-                ? resolveQualifiedParts(m.return_types->base->parts) : "void";
-            mm.is_const = m.is_const;
-            mm.is_throws = m.is_throws;
-            for (const auto& p : m.params) {
-                std::string pt = (p.type && p.type->base && !p.type->base->parts.empty())
-                    ? resolveQualifiedParts(p.type->base->parts) : "";
-                mm.paramTypes.push_back(pt);
             }
-            meta.methods.push_back(std::move(mm));
-        }
-        interfaces_[ifaceName] = std::move(meta);
-    }
-
         }
 
-        // Pass 2: Ratakan namespace, method, dan constructor + selesaikan resolusi nama
         std::vector<std::unique_ptr<Node>> nextDecls;
         for (auto& node : program->decls) {
             if (auto ns = dynamic_cast<NamespaceDecl*>(node.get())) {
@@ -2619,679 +2503,613 @@ emitted_iface_support_.clear();
         }
         program->decls = std::move(nextDecls);
 
-        // Pass 3: Lowering semua Function (termasuk method & constructor yang sudah diratakan)
         for (auto& node : program->decls) {
             if (auto func = dynamic_cast<Function*>(node.get())) {
                 lowerFunction(func);
             }
         }
     }
+};
 
-private:
-    void lowerExpr(Expr* expr) {
-        if (!expr) return;
+void LoweringEngine::lowerExpr(Expr* expr) {
+    if (!expr) return;
 
-        switch (expr->kind) {
-            case Expr::Kind::Ident: {
-                if (expr->ident && !expr->ident->parts.empty()) {
-                    std::string resolved = resolveQualifiedParts(expr->ident->parts);
-                    bool isNsVar = !isShadowedByLocal(expr->ident->parts.back()) && isNamespaceVar(resolved);
-                    if (expr->ident->parts.size() == 1 && expr->ident->is_absolute) {
-                        if (resolved != expr->ident->parts[0]) {
-                            expr->ident->parts = {resolved};
-                            expr->ident->is_absolute = isNsVar;
-                        }
-                        break;
+    switch (expr->kind) {
+        case Expr::Kind::Ident: {
+            if (expr->ident && !expr->ident->parts.empty()) {
+                std::string resolved = resolveQualifiedParts(expr->ident->parts);
+                bool isNsVar = !isShadowedByLocal(expr->ident->parts.back()) && isNamespaceVar(resolved);
+                if (expr->ident->parts.size() == 1 && expr->ident->is_absolute) {
+                    if (resolved != expr->ident->parts[0]) {
+                        expr->ident->parts = {resolved};
+                        expr->ident->is_absolute = isNsVar;
                     }
-                    expr->ident->parts = {resolved};
-                    expr->ident->is_absolute = isNsVar;
-                }
-                break;
-            }
-            case Expr::Kind::Postfix: {
-                lowerExpr(expr->postfix.base.get());
-
-                bool isThrowingCall = false;
-                if (expr->postfix.base &&
-                    expr->postfix.base->kind == Expr::Kind::Ident &&
-                    expr->postfix.base->ident &&
-                    !expr->postfix.base->ident->parts.empty()) {
-                    isThrowingCall = throwing_functions.count(expr->postfix.base->ident->parts.back()) > 0;
-                }
-
-                for (auto& op : expr->postfix.ops) {
-                    for (auto& arg : op.args) {
-                        lowerExpr(arg.get());
-                    }
-                    if (op.index) {
-                        lowerExpr(op.index.get());
-                    }
-                    if (op.kind == Expr::PostfixOp::Kind::Call && isThrowingCall) {
-                        op.args.push_back(makeNullLiteral());
-                        isThrowingCall = false;
-                    }
-                }
-                break;
-            }
-            case Expr::Kind::New:
-                lowerNewExpr(expr);
-                break;
-            case Expr::Kind::Unary:
-            case Expr::Kind::Move:
-                lowerExpr(expr->unary.expr.get());
-                break;
-            case Expr::Kind::Try: {
-                if (expr->try_expr.expr) {
-                    auto inner = std::move(expr->try_expr.expr);
-                    lowerExpr(inner.get());
-                    *expr = std::move(*inner);
-                }
-                break;
-            }
-            case Expr::Kind::Group:
-                lowerExpr(expr->group.expr.get());
-                break;
-            case Expr::Kind::Binary:
-                lowerExpr(expr->binary.lhs.get());
-                lowerExpr(expr->binary.rhs.get());
-                break;
-            case Expr::Kind::Assign:
-                lowerExpr(expr->assign.lhs.get());
-                lowerExpr(expr->assign.rhs.get());
-                break;
-            case Expr::Kind::Ternary:
-                lowerExpr(expr->ternary.cond.get());
-                lowerExpr(expr->ternary.then_expr.get());
-                lowerExpr(expr->ternary.else_expr.get());
-                break;
-            case Expr::Kind::Cast:
-                lowerExpr(expr->cast.base.get());
-                break;
-            case Expr::Kind::StructInit:
-                for (auto& f : expr->struct_init.fields) {
-                    lowerExpr(f.second.get());
-                }
-                break;
-            case Expr::Kind::ArrayLiteral:
-                for (auto& item : expr->array_items) {
-                    lowerExpr(item.get());
-                }
-                break;
-            case Expr::Kind::Intrinsic: {
-                if (expr->intrinsic.name == "sizeof") {
-                    if (expr->intrinsic.type) resolveTypeNs(expr->intrinsic.type.get());
-                    size_t sz = sizeofType(expr->intrinsic.type.get());
-
-                    auto lit = std::make_unique<Expr>();
-                    lit->kind = Expr::Kind::Literal;
-                    lit->file = expr->file;
-                    lit->line_start = expr->line_start;
-                    lit->column_start = expr->column_start;
-                    lit->literal = std::make_unique<Literal>();
-                    lit->literal->kind = Literal::Kind::Number;
-                    lit->literal->value = std::to_string(sz);
-                    *expr = std::move(*lit);
                     break;
                 }
-                for (auto& a : expr->intrinsic.args) lowerExpr(a.get());
+                expr->ident->parts = {resolved};
+                expr->ident->is_absolute = isNsVar;
+            }
+            break;
+        }
+        case Expr::Kind::Postfix: {
+            lowerExpr(expr->postfix.base.get());
+
+            bool isThrowingCall = false;
+            if (expr->postfix.base &&
+                expr->postfix.base->kind == Expr::Kind::Ident &&
+                expr->postfix.base->ident &&
+                !expr->postfix.base->ident->parts.empty()) {
+                isThrowingCall = throwing_functions.count(expr->postfix.base->ident->parts.back()) > 0;
+            }
+
+            for (auto& op : expr->postfix.ops) {
+                for (auto& arg : op.args) {
+                    lowerExpr(arg.get());
+                }
+                if (op.index) {
+                    lowerExpr(op.index.get());
+                }
+                if (op.kind == Expr::PostfixOp::Kind::Call && isThrowingCall) {
+                    op.args.push_back(makeNullLiteral());
+                    isThrowingCall = false;
+                }
+            }
+            break;
+        }
+        case Expr::Kind::New:
+            lowerNewExpr(expr);
+            break;
+        case Expr::Kind::Unary:
+        case Expr::Kind::Move:
+            lowerExpr(expr->unary.expr.get());
+            break;
+        case Expr::Kind::Try: {
+            if (expr->try_expr.expr) {
+                auto inner = std::move(expr->try_expr.expr);
+                lowerExpr(inner.get());
+                *expr = std::move(*inner);
+            }
+            break;
+        }
+        case Expr::Kind::Group:
+            lowerExpr(expr->group.expr.get());
+            break;
+        case Expr::Kind::Binary:
+            lowerExpr(expr->binary.lhs.get());
+            lowerExpr(expr->binary.rhs.get());
+            break;
+        case Expr::Kind::Assign:
+            lowerExpr(expr->assign.lhs.get());
+            lowerExpr(expr->assign.rhs.get());
+            break;
+        case Expr::Kind::Ternary:
+            lowerExpr(expr->ternary.cond.get());
+            lowerExpr(expr->ternary.then_expr.get());
+            lowerExpr(expr->ternary.else_expr.get());
+            break;
+        case Expr::Kind::Cast:
+            lowerExpr(expr->cast.base.get());
+            break;
+        case Expr::Kind::StructInit:
+            for (auto& f : expr->struct_init.fields) {
+                lowerExpr(f.second.get());
+            }
+            break;
+        case Expr::Kind::ArrayLiteral:
+            for (auto& item : expr->array_items) {
+                lowerExpr(item.get());
+            }
+            break;
+        case Expr::Kind::Intrinsic: {
+            if (expr->intrinsic.name == "sizeof") {
+                if (expr->intrinsic.type) resolveTypeNs(expr->intrinsic.type.get());
+                size_t sz = sizeofType(expr->intrinsic.type.get());
+
+                auto lit = std::make_unique<Expr>();
+                lit->kind = Expr::Kind::Literal;
+                lit->file = expr->file;
+                lit->line_start = expr->line_start;
+                lit->column_start = expr->column_start;
+                lit->literal = std::make_unique<Literal>();
+                lit->literal->kind = Literal::Kind::Number;
+                lit->literal->value = std::to_string(sz);
+                *expr = std::move(*lit);
                 break;
             }
-            default:
-                break;
+            for (auto& a : expr->intrinsic.args) lowerExpr(a.get());
+            break;
         }
+        default:
+            break;
     }
-
-    void lowerFunction(Function* func) {
-        if (!func) return;
-        bool was_throws = func->is_throws && func->throws_type;
-
-        if (was_throws) {
-            Function::Param errorParam;
-            errorParam.type = std::move(func->throws_type);
-
-            TypeModifier mod;
-            mod.kind = TypeModifier::Kind::Pointer;
-            errorParam.type->modifiers.push_back(std::move(mod));
-
-            errorParam.name = "__throwed";
-            errorParam.init = nullptr;
-
-            func->params.push_back(std::move(errorParam));
-        }
-
-        // Daftarkan tipe struct parameter (termasuk `this`) agar inferExprStructType
-        // akurat di dalam lowerFunction
-        for (const auto& p : func->params) {
-            recordVarStructType(p.name, p.type.get());
-        }
-
-        current_return_type = func->return_types.get();
-
-        if (func->body) {
-            lowerStmt(func->body.get());
-        }
-
-        if (was_throws) {
-            func->is_throws = false;
-            func->throws_type = nullptr;
-        }
-        current_return_type = nullptr;
-    }
-
-    std::unique_ptr<Expr> createDefaultReturnExpr(Type* type) {
-        if (!type || !type->base || type->base->parts.empty()) {
-            return nullptr;
-        }
-
-        const std::string& typeName = type->base->parts.back();
-        if (typeName == "void") return nullptr;
-
-        if (typeName == "int" || typeName == "i32" || typeName == "i64" ||
-            typeName == "u32" || typeName == "u64" || typeName == "byte" || typeName == "char") {
-            auto expr = std::make_unique<Expr>();
-            expr->kind = Expr::Kind::Literal;
-            expr->literal = std::make_unique<Literal>();
-            expr->literal->kind = Literal::Kind::Number;
-            expr->literal->value = "0";
-            return expr;
-        }
-
-        if (typeName == "float" || typeName == "double" || typeName == "f32" || typeName == "f64") {
-            auto expr = std::make_unique<Expr>();
-            expr->kind = Expr::Kind::Literal;
-            expr->literal = std::make_unique<Literal>();
-            expr->literal->kind = Literal::Kind::Float;
-            expr->literal->value = "0.0";
-            return expr;
-        }
-
-        if (typeName == "bool") {
-            auto expr = std::make_unique<Expr>();
-            expr->kind = Expr::Kind::Literal;
-            expr->literal = std::make_unique<Literal>();
-            expr->literal->kind = Literal::Kind::False;
-            expr->literal->value = "false";
-            return expr;
-        }
-
-        auto structExpr = std::make_unique<Expr>();
-        structExpr->kind = Expr::Kind::StructInit;
-
-        auto copiedType = std::make_unique<Type>();
-        copiedType->file = type->file;
-        copiedType->line_start = type->line_start;
-        copiedType->column_start = type->column_start;
-
-        auto newBase = std::make_unique<QualifiedName>();
-        newBase->parts = type->base->parts;
-        newBase->is_absolute = type->base->is_absolute;
-        copiedType->base = std::move(newBase);
-
-        structExpr->struct_init.type_name = std::move(copiedType);
-        structExpr->struct_init.fields.clear();
-        return structExpr;
-    }
-
-    void lowerStmt(Stmt* stmt) {
-        if (!stmt) return;
-
-        switch (stmt->kind) {
-            case Stmt::Kind::ExprStmt: {
-                lowerExpr(stmt->expr_stmt.get());
-                std::vector<std::unique_ptr<Stmt>> prefix;
-                collectAndLowerCoalesceInExpr(stmt->expr_stmt.get(), prefix);
-                std::vector<std::unique_ptr<Stmt>> ifaceAssignStmts;
-if (tryLowerInterfaceAssign(stmt->expr_stmt.get(), ifaceAssignStmts)) {
-    auto blk = std::make_unique<Stmt>();
-    blk->kind = Stmt::Kind::Block;
-    for (auto& s : ifaceAssignStmts) {
-        blk->block.stmts.push_back(std::move(s));
-    }
-    *stmt = std::move(*blk);
-    break;
 }
 
-                if (!prefix.empty()) {
-                    auto blk = std::make_unique<Stmt>();
-                    blk->kind = Stmt::Kind::Block;
-                    for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
-                    auto selfCopy = std::make_unique<Stmt>();
-                    selfCopy->kind = Stmt::Kind::ExprStmt;
-                    selfCopy->expr_stmt = std::move(stmt->expr_stmt);
-                    blk->block.stmts.push_back(std::move(selfCopy));
-                    *stmt = std::move(*blk);
+void LoweringEngine::lowerFunction(Function* func) {
+    if (!func) return;
+    bool was_throws = func->is_throws && func->throws_type;
+
+    if (was_throws) {
+        Function::Param errorParam;
+        errorParam.type = std::move(func->throws_type);
+
+        TypeModifier mod;
+        mod.kind = TypeModifier::Kind::Pointer;
+        errorParam.type->modifiers.push_back(std::move(mod));
+
+        errorParam.name = "__throwed";
+        errorParam.init = nullptr;
+
+        func->params.push_back(std::move(errorParam));
+    }
+
+    for (const auto& p : func->params) {
+        recordVarStructType(p.name, p.type.get());
+    }
+
+    current_return_type = func->return_types.get();
+
+    if (func->body) {
+        lowerStmt(func->body.get());
+    }
+
+    if (was_throws) {
+        func->is_throws = false;
+        func->throws_type = nullptr;
+    }
+    current_return_type = nullptr;
+}
+
+void LoweringEngine::lowerStmt(Stmt* stmt) {
+    if (!stmt) return;
+
+    switch (stmt->kind) {
+        case Stmt::Kind::ExprStmt: {
+            std::vector<std::unique_ptr<Stmt>> ifaceAssignStmts;
+            if (tryLowerInterfaceAssign(stmt->expr_stmt.get(), ifaceAssignStmts)) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& s : ifaceAssignStmts) {
+                    blk->block.stmts.push_back(std::move(s));
                 }
+                *stmt = std::move(*blk);
                 break;
             }
-            case Stmt::Kind::ForIn: {
-                lowerForInStmt(stmt);
-                break;
+            lowerExpr(stmt->expr_stmt.get());
+            std::vector<std::unique_ptr<Stmt>> prefix;
+            collectAndLowerCoalesceInExpr(stmt->expr_stmt.get(), prefix);
+            if (!prefix.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                auto selfCopy = std::make_unique<Stmt>();
+                selfCopy->kind = Stmt::Kind::ExprStmt;
+                selfCopy->expr_stmt = std::move(stmt->expr_stmt);
+                blk->block.stmts.push_back(std::move(selfCopy));
+                *stmt = std::move(*blk);
             }
-            case Stmt::Kind::VarDecl: {
-                recordVarStructType("", stmt->var_decl.type.get());
-                std::vector<std::unique_ptr<Stmt>> prefix;
-                std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
-                std::vector<std::unique_ptr<Stmt>> expandedDecls;
+            break;
+        }
+        case Stmt::Kind::ForIn: {
+            lowerForInStmt(stmt);
+            break;
+        }
+        case Stmt::Kind::VarDecl: {
+            recordVarStructType("", stmt->var_decl.type.get());
+            std::vector<std::unique_ptr<Stmt>> prefix;
+            std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
+            std::vector<std::unique_ptr<Stmt>> expandedDecls;
 
-                for (auto& it : stmt->var_decl.items) {
-                    recordVarStructType(it.name, stmt->var_decl.type.get());
-                    bool isNewArrayAlloc = it.init && it.init->kind == Expr::Kind::New && !it.init->new_expr.array_dims.empty();
+            for (auto& it : stmt->var_decl.items) {
+                recordVarStructType(it.name, stmt->var_decl.type.get());
+                bool isNewArrayAlloc = it.init && it.init->kind == Expr::Kind::New && !it.init->new_expr.array_dims.empty();
 
-                    if (isNewArrayAlloc) {
-                        // 1. Ambil ukuran tipe dasar elemen
-                        std::string typeName = (it.init->new_expr.type && !it.init->new_expr.type->parts.empty())
-                            ? it.init->new_expr.type->parts.back() : "ptr";
-                        
-                        auto targetTypeObj = std::make_unique<Type>();
-                        targetTypeObj->base = std::make_unique<QualifiedName>();
-                        targetTypeObj->base->parts = {typeName};
-                        size_t baseSize = sizeofType(targetTypeObj.get());
+                if (isNewArrayAlloc) {
+                    std::string typeName = (it.init->new_expr.type && !it.init->new_expr.type->parts.empty())
+                        ? it.init->new_expr.type->parts.back() : "ptr";
+                    
+                    auto targetTypeObj = std::make_unique<Type>();
+                    targetTypeObj->base = std::make_unique<QualifiedName>();
+                    targetTypeObj->base->parts = {typeName};
+                    size_t baseSize = sizeofType(targetTypeObj.get());
 
-                        // 2. Deklarasi wadah utama: int** arr = __qalloc(8 * dim)
-                        auto varDeclStmt = std::make_unique<Stmt>();
-                        varDeclStmt->kind = Stmt::Kind::VarDecl;
-                        VarDecl singleDecl;
-                        singleDecl.type = cloneType(stmt->var_decl.type.get());
-                        
-                        VarDecl::Item declItem;
-                        declItem.name = it.name;
-                        declItem.init = std::move(it.init);
-                        singleDecl.items.push_back(std::move(declItem));
-                        varDeclStmt->var_decl = std::move(singleDecl);
-                        
-                        lowerStmt(varDeclStmt.get());
-                        expandedDecls.push_back(std::move(varDeclStmt));
+                    auto varDeclStmt = std::make_unique<Stmt>();
+                    varDeclStmt->kind = Stmt::Kind::VarDecl;
+                    VarDecl singleDecl;
+                    singleDecl.type = cloneType(stmt->var_decl.type.get());
+                    
+                    VarDecl::Item declItem;
+                    declItem.name = it.name;
+                    declItem.init = std::move(it.init);
+                    singleDecl.items.push_back(std::move(declItem));
+                    varDeclStmt->var_decl = std::move(singleDecl);
+                    
+                    lowerStmt(varDeclStmt.get());
+                    expandedDecls.push_back(std::move(varDeclStmt));
 
-                        // 3. Buat counter: i32 __i = 0
-                        std::string idxVar = "__i_" + std::to_string(err_var_counter++);
-                        auto idxDeclStmt = std::make_unique<Stmt>();
-                        idxDeclStmt->kind = Stmt::Kind::VarDecl;
-                        VarDecl idxVarDecl;
-                        idxVarDecl.type = std::make_unique<Type>();
-                        idxVarDecl.type->base = std::make_unique<QualifiedName>();
-                        idxVarDecl.type->base->parts = {"i32"};
-                        
-                        VarDecl::Item idxItem;
-                        idxItem.name = idxVar;
-                        auto zeroLit = std::make_unique<Expr>();
-                        zeroLit->kind = Expr::Kind::Literal;
-                        zeroLit->literal = std::make_unique<Literal>();
-                        zeroLit->literal->kind = Literal::Kind::Number;
-                        zeroLit->literal->value = "0";
-                        idxItem.init = std::move(zeroLit);
-                        
-                        idxVarDecl.items.push_back(std::move(idxItem));
-                        idxDeclStmt->var_decl = std::move(idxVarDecl);
-                        expandedDecls.push_back(std::move(idxDeclStmt));
+                    std::string idxVar = "__i_" + std::to_string(err_var_counter++);
+                    auto idxDeclStmt = std::make_unique<Stmt>();
+                    idxDeclStmt->kind = Stmt::Kind::VarDecl;
+                    VarDecl idxVarDecl;
+                    idxVarDecl.type = std::make_unique<Type>();
+                    idxVarDecl.type->base = std::make_unique<QualifiedName>();
+                    idxVarDecl.type->base->parts = {"i32"};
+                    
+                    VarDecl::Item idxItem;
+                    idxItem.name = idxVar;
+                    auto zeroLit = std::make_unique<Expr>();
+                    zeroLit->kind = Expr::Kind::Literal;
+                    zeroLit->literal = std::make_unique<Literal>();
+                    zeroLit->literal->kind = Literal::Kind::Number;
+                    zeroLit->literal->value = "0";
+                    idxItem.init = std::move(zeroLit);
+                    
+                    idxVarDecl.items.push_back(std::move(idxItem));
+                    idxDeclStmt->var_decl = std::move(idxVarDecl);
+                    expandedDecls.push_back(std::move(idxDeclStmt));
 
-                        // 4. Buat while loop untuk alokasi per index: arr[__i] = __qalloc(baseSize)
-                        auto whileStmt = std::make_unique<Stmt>();
-                        whileStmt->kind = Stmt::Kind::While;
+                    auto whileStmt = std::make_unique<Stmt>();
+                    whileStmt->kind = Stmt::Kind::While;
+
+                    auto condExpr = std::make_unique<Expr>();
+                    condExpr->kind = Expr::Kind::Binary;
+                    condExpr->binary.op = BinaryOp::Lt;
+                    condExpr->binary.lhs = makeIdentExpr(idxVar);
+                    condExpr->binary.rhs = cloneExpr(varDeclStmt->var_decl.items[0].init->new_expr.array_dims[0].get());
+                    whileStmt->while_stmt.cond = std::move(condExpr);
+
+                    auto bodyBlock = std::make_unique<Stmt>();
+                    bodyBlock->kind = Stmt::Kind::Block;
+
+                    auto assignExpr = std::make_unique<Expr>();
+                    assignExpr->kind = Expr::Kind::Assign;
+                    assignExpr->assign.op = AssignOp::Assign;
+
+                    auto indexAccess = std::make_unique<Expr>();
+                    indexAccess->kind = Expr::Kind::Postfix;
+                    indexAccess->postfix.base = makeIdentExpr(it.name);
+                    Expr::PostfixOp indexOp;
+                    indexOp.kind = Expr::PostfixOp::Kind::Index;
+                    indexOp.index = makeIdentExpr(idxVar);
+                    indexAccess->postfix.ops.push_back(std::move(indexOp));
+                    assignExpr->assign.lhs = std::move(indexAccess);
+
+                    auto allocCall = std::make_unique<Expr>();
+                    allocCall->kind = Expr::Kind::Postfix;
+                    allocCall->postfix.base = makeIdentExpr("__qalloc", false);
+                    Expr::PostfixOp callOp;
+                    callOp.kind = Expr::PostfixOp::Kind::Call;
+                    auto sizeLit = std::make_unique<Expr>();
+                    sizeLit->kind = Expr::Kind::Literal;
+                    sizeLit->literal = std::make_unique<Literal>();
+                    sizeLit->literal->kind = Literal::Kind::Number;
+                    sizeLit->literal->value = std::to_string(baseSize);
+                    callOp.args.push_back(std::move(sizeLit));
+                    allocCall->postfix.ops.push_back(std::move(callOp));
+                    assignExpr->assign.rhs = std::move(allocCall);
+
+                    auto assignStmt = std::make_unique<Stmt>();
+                    assignStmt->kind = Stmt::Kind::ExprStmt;
+                    assignStmt->expr_stmt = std::move(assignExpr);
+                    bodyBlock->block.stmts.push_back(std::move(assignStmt));
+
+                    auto incAssign = std::make_unique<Expr>();
+                    incAssign->kind = Expr::Kind::Assign;
+                    incAssign->assign.op = AssignOp::Assign;
+                    incAssign->assign.lhs = makeIdentExpr(idxVar);
+
+                    auto addExpr = std::make_unique<Expr>();
+                    addExpr->kind = Expr::Kind::Binary;
+                    addExpr->binary.op = BinaryOp::Add;
+                    addExpr->binary.lhs = makeIdentExpr(idxVar);
+                    auto oneLit = std::make_unique<Expr>();
+                    oneLit->kind = Expr::Kind::Literal;
+                    oneLit->literal = std::make_unique<Literal>();
+                    oneLit->literal->kind = Literal::Kind::Number;
+                    oneLit->literal->value = "1";
+                    addExpr->binary.rhs = std::move(oneLit);
+                    incAssign->assign.rhs = std::move(addExpr);
+
+                    auto incStmt = std::make_unique<Stmt>();
+                    incStmt->kind = Stmt::Kind::ExprStmt;
+                    incStmt->expr_stmt = std::move(incAssign);
+                    bodyBlock->block.stmts.push_back(std::move(incStmt));
+
+                    whileStmt->while_stmt.body = std::move(bodyBlock);
+                    expandedDecls.push_back(std::move(whileStmt));
+
+                } else {
+                    if (it.init) {
+                        lowerExpr(it.init.get());
+                        collectAndLowerCoalesceInExpr(it.init.get(), prefix);
+                        lowerConstructorCallInInit(it.name, it.init.get());
+
+                        std::string ctorStruct;
+                        if (isConstructCallExpr(it.init.get(), ctorStruct)) {
+                            auto callStmt = std::make_unique<Stmt>();
+                            callStmt->kind = Stmt::Kind::ExprStmt;
+                            callStmt->expr_stmt = std::move(it.init);
+                            suffixCtorCalls.push_back(std::move(callStmt));
+                        }
+                    }
+                    for (auto& a : it.args) {
+                        if (a) {
+                            lowerExpr(a.get());
+                            collectAndLowerCoalesceInExpr(a.get(), prefix);
+                        }
+                    }
+                }
+            }
+
+            if (!expandedDecls.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& d : expandedDecls) {
+                    blk->block.stmts.push_back(std::move(d));
+                }
+                *stmt = std::move(*blk);
+            } else if (!prefix.empty() || !suffixCtorCalls.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                auto declStmt = std::make_unique<Stmt>();
+                declStmt->kind = Stmt::Kind::VarDecl;
+                declStmt->var_decl = std::move(stmt->var_decl);
+                blk->block.stmts.push_back(std::move(declStmt));
+                for (auto& cStmt : suffixCtorCalls) {
+                    blk->block.stmts.push_back(std::move(cStmt));
+                }
+                *stmt = std::move(*blk);
+            }
+            break;
+        }
+
+        case Stmt::Kind::Return: {
+            lowerExpr(stmt->return_values.get());
+            std::vector<std::unique_ptr<Stmt>> prefix;
+            collectAndLowerCoalesceInExpr(stmt->return_values.get(), prefix);
+            if (!prefix.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                auto retStmt = std::make_unique<Stmt>();
+                retStmt->kind = Stmt::Kind::Return;
+                retStmt->return_values = std::move(stmt->return_values);
+                blk->block.stmts.push_back(std::move(retStmt));
+                *stmt = std::move(*blk);
+            }
+            break;
+        }
+
+        case Stmt::Kind::Block: {
+            lowerStmtList(stmt->block.stmts);
+            break;
+        }
+
+        case Stmt::Kind::If: {
+            if (stmt->if_stmt.cond) lowerExpr(stmt->if_stmt.cond.get());
+            if (stmt->if_stmt.then_block) lowerStmt(stmt->if_stmt.then_block.get());
+            for (auto& elif : stmt->if_stmt.elifs) {
+                if (elif.cond) lowerExpr(elif.cond.get());
+                if (elif.block) lowerStmt(elif.block.get());
+            }
+            if (stmt->if_stmt.else_block) lowerStmt(stmt->if_stmt.else_block.get());
+            break;
+        }
+
+        case Stmt::Kind::While: {
+            if (stmt->while_stmt.cond) lowerExpr(stmt->while_stmt.cond.get());
+            if (stmt->while_stmt.body) lowerStmt(stmt->while_stmt.body.get());
+            break;
+        }
+
+        case Stmt::Kind::DoStmt: {
+            if (stmt->do_stmt.iscatch) {
+                std::string slotName = "__err_slot_" + std::to_string(err_var_counter++);
+                std::string initVarName = slotName + "_init";
+                std::string catchLabel = "__catch_" + std::to_string(label_counter);
+                std::string endLabel = "__do_end_" + std::to_string(label_counter++);
+
+                Type* errTypePtr = stmt->do_stmt.error_var.type.get();
+                bool isPtrLike = isPointerLikeType(errTypePtr);
+
+                std::unique_ptr<Expr> rawInit;
+                if (!stmt->do_stmt.error_var.items.empty() && stmt->do_stmt.error_var.items[0].init) {
+                    rawInit = std::move(stmt->do_stmt.error_var.items[0].init);
+                } else if (isPtrLike) {
+                    rawInit = makeNullLiteral();
+                } else {
+                    rawInit = createDefaultReturnExpr(errTypePtr);
+                }
+
+                auto desugaredBlock = std::make_unique<Stmt>();
+                desugaredBlock->kind = Stmt::Kind::Block;
+
+                VarDecl initDecl;
+                initDecl.type = cloneType(errTypePtr);
+                VarDecl::Item initItem;
+                initItem.name = initVarName;
+                initItem.init = std::move(rawInit);
+                initDecl.items.push_back(std::move(initItem));
+
+                auto initDeclStmt = std::make_unique<Stmt>();
+                initDeclStmt->kind = Stmt::Kind::VarDecl;
+                initDeclStmt->var_decl = std::move(initDecl);
+                desugaredBlock->block.stmts.push_back(std::move(initDeclStmt));
+
+                VarDecl slotDecl;
+                slotDecl.type = cloneType(errTypePtr);
+                VarDecl::Item slotItem;
+                slotItem.name = slotName;
+                slotItem.init = makeIdentExpr(initVarName);
+                slotDecl.items.push_back(std::move(slotItem));
+
+                auto slotDeclStmt = std::make_unique<Stmt>();
+                slotDeclStmt->kind = Stmt::Kind::VarDecl;
+                slotDeclStmt->var_decl = std::move(slotDecl);
+                desugaredBlock->block.stmts.push_back(std::move(slotDeclStmt));
+
+                std::vector<std::unique_ptr<Stmt>> bodyList;
+                if (stmt->do_stmt.body) {
+                    if (stmt->do_stmt.body->kind == Stmt::Kind::Block) {
+                        for (auto& child : stmt->do_stmt.body->block.stmts) {
+                            bodyList.push_back(std::move(child));
+                        }
+                    } else {
+                        bodyList.push_back(std::move(stmt->do_stmt.body));
+                    }
+                }
+
+                for (auto& s : bodyList) {
+                    bool hasThrowCall = tryHandleStmtInDo(s.get(), slotName);
+                    if (!hasThrowCall) {
+                        lowerStmt(s.get());
+                    }
+
+                    desugaredBlock->block.stmts.push_back(std::move(s));
+
+                    if (hasThrowCall) {
+                        auto ifStmt = std::make_unique<Stmt>();
+                        ifStmt->kind = Stmt::Kind::If;
 
                         auto condExpr = std::make_unique<Expr>();
                         condExpr->kind = Expr::Kind::Binary;
-                        condExpr->binary.op = BinaryOp::Lt;
-                        condExpr->binary.lhs = makeIdentExpr(idxVar);
-                        condExpr->binary.rhs = cloneExpr(varDeclStmt->var_decl.items[0].init->new_expr.array_dims[0].get());
-                        whileStmt->while_stmt.cond = std::move(condExpr);
+                        condExpr->binary.op = BinaryOp::Ne;
+                        condExpr->binary.lhs = makeIdentExpr(slotName);
+                        condExpr->binary.rhs = isPtrLike ? makeNullLiteral() : makeIdentExpr(initVarName);
+                        ifStmt->if_stmt.cond = std::move(condExpr);
 
-                        auto bodyBlock = std::make_unique<Stmt>();
-                        bodyBlock->kind = Stmt::Kind::Block;
+                        auto jumpStmt = std::make_unique<Stmt>();
+                        jumpStmt->kind = Stmt::Kind::Jump;
+                        jumpStmt->jump_target = catchLabel;
 
-                        // arr[__i] = __qalloc(baseSize)
-                        auto assignExpr = std::make_unique<Expr>();
-                        assignExpr->kind = Expr::Kind::Assign;
-                        assignExpr->assign.op = AssignOp::Assign;
+                        auto thenBlock = std::make_unique<Stmt>();
+                        thenBlock->kind = Stmt::Kind::Block;
+                        thenBlock->block.stmts.push_back(std::move(jumpStmt));
+                        ifStmt->if_stmt.then_block = std::move(thenBlock);
 
-                        auto indexAccess = std::make_unique<Expr>();
-                        indexAccess->kind = Expr::Kind::Postfix;
-                        indexAccess->postfix.base = makeIdentExpr(it.name);
-                        Expr::PostfixOp indexOp;
-                        indexOp.kind = Expr::PostfixOp::Kind::Index;
-                        indexOp.index = makeIdentExpr(idxVar);
-                        indexAccess->postfix.ops.push_back(std::move(indexOp));
-                        assignExpr->assign.lhs = std::move(indexAccess);
-
-                        auto allocCall = std::make_unique<Expr>();
-                        allocCall->kind = Expr::Kind::Postfix;
-                        allocCall->postfix.base = makeIdentExpr("__qalloc", false);
-                        Expr::PostfixOp callOp;
-                        callOp.kind = Expr::PostfixOp::Kind::Call;
-                        auto sizeLit = std::make_unique<Expr>();
-                        sizeLit->kind = Expr::Kind::Literal;
-                        sizeLit->literal = std::make_unique<Literal>();
-                        sizeLit->literal->kind = Literal::Kind::Number;
-                        sizeLit->literal->value = std::to_string(baseSize);
-                        callOp.args.push_back(std::move(sizeLit));
-                        allocCall->postfix.ops.push_back(std::move(callOp));
-                        assignExpr->assign.rhs = std::move(allocCall);
-
-                        auto assignStmt = std::make_unique<Stmt>();
-                        assignStmt->kind = Stmt::Kind::ExprStmt;
-                        assignStmt->expr_stmt = std::move(assignExpr);
-                        bodyBlock->block.stmts.push_back(std::move(assignStmt));
-
-                        // __i = __i + 1
-                        auto incAssign = std::make_unique<Expr>();
-                        incAssign->kind = Expr::Kind::Assign;
-                        incAssign->assign.op = AssignOp::Assign;
-                        incAssign->assign.lhs = makeIdentExpr(idxVar);
-
-                        auto addExpr = std::make_unique<Expr>();
-                        addExpr->kind = Expr::Kind::Binary;
-                        addExpr->binary.op = BinaryOp::Add;
-                        addExpr->binary.lhs = makeIdentExpr(idxVar);
-                        auto oneLit = std::make_unique<Expr>();
-                        oneLit->kind = Expr::Kind::Literal;
-                        oneLit->literal = std::make_unique<Literal>();
-                        oneLit->literal->kind = Literal::Kind::Number;
-                        oneLit->literal->value = "1";
-                        addExpr->binary.rhs = std::move(oneLit);
-                        incAssign->assign.rhs = std::move(addExpr);
-
-                        auto incStmt = std::make_unique<Stmt>();
-                        incStmt->kind = Stmt::Kind::ExprStmt;
-                        incStmt->expr_stmt = std::move(incAssign);
-                        bodyBlock->block.stmts.push_back(std::move(incStmt));
-
-                        whileStmt->while_stmt.body = std::move(bodyBlock);
-                        expandedDecls.push_back(std::move(whileStmt));
-
-                    } else {
-                        // VarDecl standar dengan init biasa
-                        if (it.init) {
-                            lowerExpr(it.init.get());
-                            collectAndLowerCoalesceInExpr(it.init.get(), prefix);
-                            lowerConstructorCallInInit(it.name, it.init.get());
-
-                            std::string ctorStruct;
-                            if (isConstructCallExpr(it.init.get(), ctorStruct)) {
-                                auto callStmt = std::make_unique<Stmt>();
-                                callStmt->kind = Stmt::Kind::ExprStmt;
-                                callStmt->expr_stmt = std::move(it.init);
-                                suffixCtorCalls.push_back(std::move(callStmt));
-                            }
-                        }
-                        for (auto& a : it.args) {
-                            if (a) {
-                                lowerExpr(a.get());
-                                collectAndLowerCoalesceInExpr(a.get(), prefix);
-                            }
-                        }
+                        desugaredBlock->block.stmts.push_back(std::move(ifStmt));
                     }
                 }
 
-                if (!expandedDecls.empty()) {
-                    auto blk = std::make_unique<Stmt>();
-                    blk->kind = Stmt::Kind::Block;
-                    for (auto& d : expandedDecls) {
-                        blk->block.stmts.push_back(std::move(d));
-                    }
-                    *stmt = std::move(*blk);
-                } else if (!prefix.empty() || !suffixCtorCalls.empty()) {
-                    auto blk = std::make_unique<Stmt>();
-                    blk->kind = Stmt::Kind::Block;
-                    for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
-                    auto declStmt = std::make_unique<Stmt>();
-                    declStmt->kind = Stmt::Kind::VarDecl;
-                    declStmt->var_decl = std::move(stmt->var_decl);
-                    blk->block.stmts.push_back(std::move(declStmt));
-                    for (auto& cStmt : suffixCtorCalls) {
-                        blk->block.stmts.push_back(std::move(cStmt));
-                    }
-                    *stmt = std::move(*blk);
+                bool bodyEndsWithRet = false;
+                for (auto it = bodyList.rbegin(); it != bodyList.rend(); ++it) {
+                    if (!*it) continue;
+                    if ((*it)->kind == Stmt::Kind::Label) continue;
+                    bodyEndsWithRet = endsWithReturnStmt(it->get());
+                    break;
                 }
-                break;
-            }
 
-            case Stmt::Kind::Return: {
-                lowerExpr(stmt->return_values.get());
-                std::vector<std::unique_ptr<Stmt>> prefix;
-                collectAndLowerCoalesceInExpr(stmt->return_values.get(), prefix);
-                if (!prefix.empty()) {
-                    auto blk = std::make_unique<Stmt>();
-                    blk->kind = Stmt::Kind::Block;
-                    for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
-                    auto retStmt = std::make_unique<Stmt>();
-                    retStmt->kind = Stmt::Kind::Return;
-                    retStmt->return_values = std::move(stmt->return_values);
-                    blk->block.stmts.push_back(std::move(retStmt));
-                    *stmt = std::move(*blk);
+                if (!bodyEndsWithRet) {
+                    auto jumpEnd = std::make_unique<Stmt>();
+                    jumpEnd->kind = Stmt::Kind::Jump;
+                    jumpEnd->jump_target = endLabel;
+                    desugaredBlock->block.stmts.push_back(std::move(jumpEnd));
                 }
-                break;
-            }
 
-            case Stmt::Kind::Block: {
-                lowerStmtList(stmt->block.stmts);
-                break;
-            }
+                auto lblCatch = std::make_unique<Stmt>();
+                lblCatch->kind = Stmt::Kind::Label;
+                lblCatch->label = catchLabel;
+                desugaredBlock->block.stmts.push_back(std::move(lblCatch));
 
-            case Stmt::Kind::If: {
-                if (stmt->if_stmt.cond) lowerExpr(stmt->if_stmt.cond.get());
-                if (stmt->if_stmt.then_block) lowerStmt(stmt->if_stmt.then_block.get());
-                for (auto& elif : stmt->if_stmt.elifs) {
-                    if (elif.cond) lowerExpr(elif.cond.get());
-                    if (elif.block) lowerStmt(elif.block.get());
+                if (!stmt->do_stmt.error_var.items.empty()) {
+                    stmt->do_stmt.error_var.items[0].init = makeIdentExpr(slotName);
+                    auto errorVarStmt = std::make_unique<Stmt>();
+                    errorVarStmt->kind = Stmt::Kind::VarDecl;
+                    errorVarStmt->var_decl = std::move(stmt->do_stmt.error_var);
+                    desugaredBlock->block.stmts.push_back(std::move(errorVarStmt));
                 }
-                if (stmt->if_stmt.else_block) lowerStmt(stmt->if_stmt.else_block.get());
-                break;
-            }
 
-            case Stmt::Kind::While: {
-                if (stmt->while_stmt.cond) lowerExpr(stmt->while_stmt.cond.get());
-                if (stmt->while_stmt.body) lowerStmt(stmt->while_stmt.body.get());
-                break;
-            }
-
-            case Stmt::Kind::DoStmt: {
-                if (stmt->do_stmt.iscatch) {
-                    std::string slotName = "__err_slot_" + std::to_string(err_var_counter++);
-                    std::string initVarName = slotName + "_init";
-                    std::string catchLabel = "__catch_" + std::to_string(label_counter);
-                    std::string endLabel = "__do_end_" + std::to_string(label_counter++);
-
-                    Type* errTypePtr = stmt->do_stmt.error_var.type.get();
-                    bool isPtrLike = isPointerLikeType(errTypePtr);
-
-                    std::unique_ptr<Expr> rawInit;
-                    if (!stmt->do_stmt.error_var.items.empty() && stmt->do_stmt.error_var.items[0].init) {
-                        rawInit = std::move(stmt->do_stmt.error_var.items[0].init);
-                    } else if (isPtrLike) {
-                        rawInit = makeNullLiteral();
-                    } else {
-                        rawInit = createDefaultReturnExpr(errTypePtr);
-                    }
-
-                    auto desugaredBlock = std::make_unique<Stmt>();
-                    desugaredBlock->kind = Stmt::Kind::Block;
-
-                    VarDecl initDecl;
-                    initDecl.type = cloneType(errTypePtr);
-                    VarDecl::Item initItem;
-                    initItem.name = initVarName;
-                    initItem.init = std::move(rawInit);
-                    initDecl.items.push_back(std::move(initItem));
-
-                    auto initDeclStmt = std::make_unique<Stmt>();
-                    initDeclStmt->kind = Stmt::Kind::VarDecl;
-                    initDeclStmt->var_decl = std::move(initDecl);
-                    desugaredBlock->block.stmts.push_back(std::move(initDeclStmt));
-
-                    VarDecl slotDecl;
-                    slotDecl.type = cloneType(errTypePtr);
-                    VarDecl::Item slotItem;
-                    slotItem.name = slotName;
-                    slotItem.init = makeIdentExpr(initVarName);
-                    slotDecl.items.push_back(std::move(slotItem));
-
-                    auto slotDeclStmt = std::make_unique<Stmt>();
-                    slotDeclStmt->kind = Stmt::Kind::VarDecl;
-                    slotDeclStmt->var_decl = std::move(slotDecl);
-                    desugaredBlock->block.stmts.push_back(std::move(slotDeclStmt));
-
-                    std::vector<std::unique_ptr<Stmt>> bodyList;
-                    if (stmt->do_stmt.body) {
-                        if (stmt->do_stmt.body->kind == Stmt::Kind::Block) {
-                            for (auto& child : stmt->do_stmt.body->block.stmts) {
-                                bodyList.push_back(std::move(child));
-                            }
-                        } else {
-                            bodyList.push_back(std::move(stmt->do_stmt.body));
-                        }
-                    }
-
-                    for (auto& s : bodyList) {
-                        bool hasThrowCall = tryHandleStmtInDo(s.get(), slotName);
-                        if (!hasThrowCall) {
-                            lowerStmt(s.get());
-                        }
-
-                        desugaredBlock->block.stmts.push_back(std::move(s));
-
-                        if (hasThrowCall) {
-                            auto ifStmt = std::make_unique<Stmt>();
-                            ifStmt->kind = Stmt::Kind::If;
-
-                            auto condExpr = std::make_unique<Expr>();
-                            condExpr->kind = Expr::Kind::Binary;
-                            condExpr->binary.op = BinaryOp::Ne;
-                            condExpr->binary.lhs = makeIdentExpr(slotName);
-                            condExpr->binary.rhs = isPtrLike ? makeNullLiteral() : makeIdentExpr(initVarName);
-                            ifStmt->if_stmt.cond = std::move(condExpr);
-
-                            auto jumpStmt = std::make_unique<Stmt>();
-                            jumpStmt->kind = Stmt::Kind::Jump;
-                            jumpStmt->jump_target = catchLabel;
-
-                            auto thenBlock = std::make_unique<Stmt>();
-                            thenBlock->kind = Stmt::Kind::Block;
-                            thenBlock->block.stmts.push_back(std::move(jumpStmt));
-                            ifStmt->if_stmt.then_block = std::move(thenBlock);
-
-                            desugaredBlock->block.stmts.push_back(std::move(ifStmt));
-                        }
-                    }
-
-                    bool bodyEndsWithRet = false;
-                    for (auto it = bodyList.rbegin(); it != bodyList.rend(); ++it) {
-                        if (!*it) continue;
-                        if ((*it)->kind == Stmt::Kind::Label) continue;
-                        bodyEndsWithRet = endsWithReturnStmt(it->get());
-                        break;
-                    }
-
-                    if (!bodyEndsWithRet) {
-                        auto jumpEnd = std::make_unique<Stmt>();
-                        jumpEnd->kind = Stmt::Kind::Jump;
-                        jumpEnd->jump_target = endLabel;
-                        desugaredBlock->block.stmts.push_back(std::move(jumpEnd));
-                    }
-
-                    auto lblCatch = std::make_unique<Stmt>();
-                    lblCatch->kind = Stmt::Kind::Label;
-                    lblCatch->label = catchLabel;
-                    desugaredBlock->block.stmts.push_back(std::move(lblCatch));
-
-                    if (!stmt->do_stmt.error_var.items.empty()) {
-                        stmt->do_stmt.error_var.items[0].init = makeIdentExpr(slotName);
-                        auto errorVarStmt = std::make_unique<Stmt>();
-                        errorVarStmt->kind = Stmt::Kind::VarDecl;
-                        errorVarStmt->var_decl = std::move(stmt->do_stmt.error_var);
-                        desugaredBlock->block.stmts.push_back(std::move(errorVarStmt));
-                    }
-
-                    bool catchEndsWithRet = false;
-                    if (stmt->do_stmt.catch_body) {
-                        lowerStmt(stmt->do_stmt.catch_body.get());
-                        catchEndsWithRet = endsWithReturnStmt(stmt->do_stmt.catch_body.get());
-                        desugaredBlock->block.stmts.push_back(std::move(stmt->do_stmt.catch_body));
-                    }
-
-                    if (!catchEndsWithRet) {
-                        auto jumpAfterCatch = std::make_unique<Stmt>();
-                        jumpAfterCatch->kind = Stmt::Kind::Jump;
-                        jumpAfterCatch->jump_target = endLabel;
-                        desugaredBlock->block.stmts.push_back(std::move(jumpAfterCatch));
-                    }
-
-                    auto lblEnd = std::make_unique<Stmt>();
-                    lblEnd->kind = Stmt::Kind::Label;
-                    lblEnd->label = endLabel;
-                    desugaredBlock->block.stmts.push_back(std::move(lblEnd));
-
-                    *stmt = std::move(*desugaredBlock);
+                bool catchEndsWithRet = false;
+                if (stmt->do_stmt.catch_body) {
+                    lowerStmt(stmt->do_stmt.catch_body.get());
+                    catchEndsWithRet = endsWithReturnStmt(stmt->do_stmt.catch_body.get());
+                    desugaredBlock->block.stmts.push_back(std::move(stmt->do_stmt.catch_body));
                 }
-                break;
-            }
 
-            case Stmt::Kind::SwitchCase: {
-                if (stmt->switch_stmt.expr) lowerExpr(stmt->switch_stmt.expr.get());
-                for (auto& c : stmt->switch_stmt.cases) {
-                    for (auto& v : c.values) lowerExpr(v.get());
-                    if (c.body) lowerStmt(c.body.get());
+                if (!catchEndsWithRet) {
+                    auto jumpAfterCatch = std::make_unique<Stmt>();
+                    jumpAfterCatch->kind = Stmt::Kind::Jump;
+                    jumpAfterCatch->jump_target = endLabel;
+                    desugaredBlock->block.stmts.push_back(std::move(jumpAfterCatch));
                 }
-                break;
+
+                auto lblEnd = std::make_unique<Stmt>();
+                lblEnd->kind = Stmt::Kind::Label;
+                lblEnd->label = endLabel;
+                desugaredBlock->block.stmts.push_back(std::move(lblEnd));
+
+                *stmt = std::move(*desugaredBlock);
             }
-
-            case Stmt::Kind::Unsafe: {
-                if (stmt->unsafe_stmt.stmt) lowerStmt(stmt->unsafe_stmt.stmt.get());
-                break;
-            }
-            case Stmt::Kind::Drop:
-                lowerDropStmt(stmt);
-                break;
-            case Stmt::Kind::Wipe:
-                lowerWipeStmt(stmt);
-                break;
-            case Stmt::Kind::ThrowStmt: {
-                auto assignExpr = std::make_unique<Expr>();
-                assignExpr->kind = Expr::Kind::Assign;
-                assignExpr->assign.op = AssignOp::Assign;
-
-                auto lhsDeref = std::make_unique<Expr>();
-                lhsDeref->kind = Expr::Kind::Unary;
-                lhsDeref->unary.op = UnaryOp::Deref;
-                lhsDeref->unary.expr = makeIdentExpr("__throwed");
-
-                assignExpr->assign.lhs = std::move(lhsDeref);
-                assignExpr->assign.rhs = std::move(stmt->throw_stmt.expr);
-
-                auto storeStmt = std::make_unique<Stmt>();
-                storeStmt->kind = Stmt::Kind::ExprStmt;
-                storeStmt->expr_stmt = std::move(assignExpr);
-
-                auto thenBlock = std::make_unique<Stmt>();
-                thenBlock->kind = Stmt::Kind::Block;
-                thenBlock->block.stmts.push_back(std::move(storeStmt));
-
-                auto condExpr = std::make_unique<Expr>();
-                condExpr->kind = Expr::Kind::Binary;
-                condExpr->binary.op = BinaryOp::Ne;
-                condExpr->binary.lhs = makeIdentExpr("__throwed");
-                condExpr->binary.rhs = makeNullLiteral();
-
-                auto ifStmt = std::make_unique<Stmt>();
-                ifStmt->kind = Stmt::Kind::If;
-                ifStmt->if_stmt.cond = std::move(condExpr);
-                ifStmt->if_stmt.then_block = std::move(thenBlock);
-
-                auto returnStmt = std::make_unique<Stmt>();
-                returnStmt->kind = Stmt::Kind::Return;
-                returnStmt->return_values = createDefaultReturnExpr(current_return_type);
-
-                stmt->kind = Stmt::Kind::Block;
-                stmt->block.stmts.clear();
-                stmt->block.stmts.push_back(std::move(ifStmt));
-                stmt->block.stmts.push_back(std::move(returnStmt));
-
-                break;
-            }
-
-            default:
-                break;
+            break;
         }
+
+        case Stmt::Kind::SwitchCase: {
+            if (stmt->switch_stmt.expr) lowerExpr(stmt->switch_stmt.expr.get());
+            for (auto& c : stmt->switch_stmt.cases) {
+                for (auto& v : c.values) lowerExpr(v.get());
+                if (c.body) lowerStmt(c.body.get());
+            }
+            break;
+        }
+
+        case Stmt::Kind::Unsafe: {
+            if (stmt->unsafe_stmt.stmt) lowerStmt(stmt->unsafe_stmt.stmt.get());
+            break;
+        }
+        case Stmt::Kind::Drop:
+            lowerDropStmt(stmt);
+            break;
+        case Stmt::Kind::Wipe:
+            lowerWipeStmt(stmt);
+            break;
+        case Stmt::Kind::ThrowStmt: {
+            auto assignExpr = std::make_unique<Expr>();
+            assignExpr->kind = Expr::Kind::Assign;
+            assignExpr->assign.op = AssignOp::Assign;
+
+            auto lhsDeref = std::make_unique<Expr>();
+            lhsDeref->kind = Expr::Kind::Unary;
+            lhsDeref->unary.op = UnaryOp::Deref;
+            lhsDeref->unary.expr = makeIdentExpr("__throwed");
+
+            assignExpr->assign.lhs = std::move(lhsDeref);
+            assignExpr->assign.rhs = std::move(stmt->throw_stmt.expr);
+
+            auto storeStmt = std::make_unique<Stmt>();
+            storeStmt->kind = Stmt::Kind::ExprStmt;
+            storeStmt->expr_stmt = std::move(assignExpr);
+
+            auto thenBlock = std::make_unique<Stmt>();
+            thenBlock->kind = Stmt::Kind::Block;
+            thenBlock->block.stmts.push_back(std::move(storeStmt));
+
+            auto condExpr = std::make_unique<Expr>();
+            condExpr->kind = Expr::Kind::Binary;
+            condExpr->binary.op = BinaryOp::Ne;
+            condExpr->binary.lhs = makeIdentExpr("__throwed");
+            condExpr->binary.rhs = makeNullLiteral();
+
+            auto ifStmt = std::make_unique<Stmt>();
+            ifStmt->kind = Stmt::Kind::If;
+            ifStmt->if_stmt.cond = std::move(condExpr);
+            ifStmt->if_stmt.then_block = std::move(thenBlock);
+
+            auto returnStmt = std::make_unique<Stmt>();
+            returnStmt->kind = Stmt::Kind::Return;
+            returnStmt->return_values = createDefaultReturnExpr(current_return_type);
+
+            stmt->kind = Stmt::Kind::Block;
+            stmt->block.stmts.clear();
+            stmt->block.stmts.push_back(std::move(ifStmt));
+            stmt->block.stmts.push_back(std::move(returnStmt));
+
+            break;
+        }
+
+        default:
+            break;
     }
-};
+}
 
 void lowerAST(FileProgram* program) {
     LoweringEngine engine;
