@@ -548,6 +548,7 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
         ? local_name
         : ns + "::" + local_name;*/
 
+    std::unordered_set<std::string> field_names;
     InterfaceDef* base_iface = nullptr;
     if (st.base && !st.base->parts.empty()) {
         const std::string base_name = qualifiedName(*st.base);
@@ -1077,6 +1078,34 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
             analyzeDo(stmt);
             function_stack_.back().loop_depth--;
             return;
+                case Stmt::Kind::ForIn: {
+            if (stmt.for_in_stmt.iterable) {
+                analyzeExpr(stmt.for_in_stmt.iterable.get());
+            }
+            symbols_.enterScope("for_in");
+            if (stmt.for_in_stmt.var_type) {
+                validateType(stmt.for_in_stmt.var_type.get(), &stmt, false);
+                auto sym = std::make_unique<SemanticSymbol>();
+                sym->name = stmt.for_in_stmt.var_name;
+                sym->kind = SymbolKind::Variable;
+                sym->declaration = &stmt;
+                sym->type = stmt.for_in_stmt.var_type.get();
+                sym->is_defined = true;
+                declareSymbol(std::move(sym), &stmt);
+            }
+            if (stmt.for_in_stmt.where_cond) {
+                TypeView wc = analyzeExpr(stmt.for_in_stmt.where_cond.get());
+                requireBoolean(wc, stmt.for_in_stmt.where_cond.get(), "for-in where condition");
+            }
+            function_stack_.back().loop_depth++;
+            if (stmt.for_in_stmt.body) {
+                analyzeStmt(*stmt.for_in_stmt.body);
+            }
+            function_stack_.back().loop_depth--;
+            symbols_.exitScope();
+            return;
+        }
+
         case Stmt::Kind::Return:
             checkReturn(stmt);
             return;
@@ -1683,7 +1712,8 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
             return result;
         }
 
-
+        case Expr::Kind::Group:
+            return expr->group.expr ? analyzeExpr(expr->group.expr.get()) : invalid;
         case Expr::Kind::Ident: {
             if (!expr->ident) return invalid;
             if (expr->ident->is_absolute) {
