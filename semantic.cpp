@@ -212,6 +212,7 @@ void SemanticAnalyzer::registerNode(Node& node) {
     if (auto* v = dynamic_cast<VarDecl*>(&node)) return registerVar(*v);
     if (auto* f = dynamic_cast<Function*>(&node)) return registerFunction(*f);
     if (auto* s = dynamic_cast<StructDef*>(&node)) return registerStruct(*s);
+    if (auto* iface = dynamic_cast<InterfaceDef*>(&node)) return registerInterface(*iface);
     if (auto* e = dynamic_cast<EnumDef*>(&node)) return registerEnum(*e);
     if (auto* u = dynamic_cast<UnionDef*>(&node)) return registerUnion(*u);
     if (auto* n = dynamic_cast<NamespaceDecl*>(&node)) return registerNamespace(*n);
@@ -411,6 +412,7 @@ void SemanticAnalyzer::resolveNode(Node& node) {
     if (auto* v = dynamic_cast<VarDecl*>(&node)) return resolveVar(*v);
     if (auto* f = dynamic_cast<Function*>(&node)) return resolveFunction(*f);
     if (auto* s = dynamic_cast<StructDef*>(&node)) return resolveStruct(*s);
+    if (auto* iface = dynamic_cast<InterfaceDef*>(&node)) return resolveInterface(*iface);
     if (auto* e = dynamic_cast<EnumDef*>(&node)) return resolveEnum(*e);
     if (auto* u = dynamic_cast<UnionDef*>(&node)) return resolveUnion(*u);
     if (auto* n = dynamic_cast<NamespaceDecl*>(&node)) return resolveNamespace(*n);
@@ -546,6 +548,26 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
         ? local_name
         : ns + "::" + local_name;*/
 
+    InterfaceDef* base_iface = nullptr;
+    if (st.base && !st.base->parts.empty()) {
+        const std::string base_name = qualifiedName(*st.base);
+        SemanticSymbol* base_sym = resolveSymbol(base_name);
+        if (!base_sym) {
+            error(&st, "unknown base interface '" + base_name + "'");
+        } else if (base_sym->kind != SymbolKind::Interface) {
+            error(&st, "'" + base_name + "' is not an interface");
+        } else if (!accessAllowed(base_sym->visibility, currentNamespace())) {
+            error(&st, "base interface '" + base_name + "' is private");
+        } else {
+            base_iface = dynamic_cast<InterfaceDef*>(base_sym->declaration);
+            if (base_iface) {
+                for (const auto& bf : base_iface->fields) {
+                    field_names.insert(bf.name);
+                }
+            }
+        }
+    }
+
     std::unordered_set<std::string> field_names;
     for (auto& member : st.members) {
         if (auto* field = dynamic_cast<VarDecl*>(member.get())) {
@@ -561,6 +583,43 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
             resolveNode(*member);
         }
     }
+
+        if (base_iface) {
+        for (const auto& im : base_iface->methods) {
+            MemberInfo impl = findMemberInStruct(st, im.name);
+            if (!impl.found || !impl.is_function || !impl.function) {
+                error(&st, "struct '" + current_struct_ +
+                    "' does not implement interface method '" + im.name + "'");
+                continue;
+            }
+
+            TypeView expected_ret = view(im.return_types.get());
+            TypeView actual_ret = view(impl.function->return_types.get());
+            if (!sameType(expected_ret, actual_ret)) {
+                error(impl.function, "return type of method '" + im.name +
+                    "' in '" + current_struct_ + "' (" + typeString(actual_ret) +
+                    ") does not match interface '" + qualifiedName(base_iface->name) +
+                    "' (" + typeString(expected_ret) + ")");
+            }
+
+            if (impl.function->params.size() != im.params.size()) {
+                error(impl.function, "parameter count of method '" + im.name +
+                    "' in '" + current_struct_ + "' does not match interface");
+                continue;
+            }
+
+            for (size_t i = 0; i < im.params.size(); ++i) {
+                TypeView exp_p = view(im.params[i].type.get());
+                TypeView act_p = view(impl.function->params[i].type.get());
+                if (!sameType(exp_p, act_p)) {
+                    error(impl.function, "parameter " + std::to_string(i + 1) +
+                        " of method '" + im.name + "' expects " + typeString(exp_p) +
+                        ", got " + typeString(act_p));
+                }
+            }
+        }
+    }
+
 
     if (st.default_field) {
     const std::string& default_name = *st.default_field;
@@ -706,6 +765,47 @@ void SemanticAnalyzer::analyzeFunctionBody(Function& fn) {
     symbols_.exitScope();
     function_stack_.pop_back();
 }
+
+void SemanticAnalyzer::registerInterface(InterfaceDef& iface) {
+    const std::string iface_name = currentNamespace().empty()
+        ? qualifiedName(iface.name)
+        : currentNamespace() + "::" + qualifiedName(iface.name);
+
+    auto symbol = std::make_unique<SemanticSymbol>();
+    symbol->name = iface_name;
+    symbol->qualified_name = iface_name;
+    symbol->kind = SymbolKind::Interface;
+    symbol->declaration = &iface;
+    symbol->visibility = iface.visibility;
+    symbol->is_defined = true;
+    declareSymbol(std::move(symbol), &iface);
+}
+
+void SemanticAnalyzer::resolveInterface(InterfaceDef& iface) {
+    std::unordered_set<std::string> field_names;
+    for (auto& f : iface.fields) {
+        if (!field_names.insert(f.name).second) {
+            error(&iface, "duplicate interface field '" + f.name + "'");
+        }
+        validateType(f.type.get(), &iface, false);
+    }
+
+    std::unordered_set<std::string> method_names;
+    for (auto& m : iface.methods) {
+        if (!method_names.insert(m.name).second) {
+            error(&iface, "duplicate interface method '" + m.name + "'");
+        }
+        validateType(m.return_types.get(), &iface, true);
+        if (m.throws_type) {
+            validateType(m.throws_type.get(), &iface, false);
+        }
+        for (auto& p : m.params) {
+            validateType(p.type.get(), &iface, false);
+            if (p.init) analyzeExpr(p.init.get());
+        }
+    }
+}
+
 
 void SemanticAnalyzer::analyzeConstructor(Constructor& ctor, const std::string& owner) {
     FunctionContext ctx;
