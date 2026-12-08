@@ -1193,13 +1193,8 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::resolveTypeView(
 
 bool SemanticAnalyzer::isNoCopyType(const TypeView& type) const {
     if (!type.valid) return false;
-    const bool has_restrict_qual =
-        std::find(type.qualifiers.begin(), type.qualifiers.end(), TypeQualifier::Restrict)
-        != type.qualifiers.end();
-    const bool has_restrict_mod =
-        std::find(type.modifiers.begin(), type.modifiers.end(), TypeModifier::Kind::Restrict)
+    return std::find(type.modifiers.begin(), type.modifiers.end(), TypeModifier::Kind::Restrict)
         != type.modifiers.end();
-    return has_restrict_qual || has_restrict_mod;
 }
 
 bool SemanticAnalyzer::canConvert(const TypeView& from, const TypeView& to) const {
@@ -2390,20 +2385,17 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMember(
                     auto fn = std::make_unique<Function>();
                     fn->name = std::make_unique<QualifiedName>();
                     fn->name->parts.push_back(m.name);
-                    fn->return_types = m.return_types
-                        ? std::make_unique<Type>(*m.return_types)
-                        : nullptr;
-                    fn->throws_type = m.throws_type
-                        ? std::make_unique<Type>(*m.throws_type)
-                        : nullptr;
-                    fn->is_const = m.is_const;
-                    fn->is_throws = m.is_throws;
-                    for (const auto& p : m.params) {
-                        Function::Param copy_p;
-                        copy_p.name = p.name;
-                        copy_p.type = p.type ? std::make_unique<Type>(*p.type) : nullptr;
-                        fn->params.push_back(std::move(copy_p));
-                    }
+                    fn->return_types = cloneType(m.return_types.get());
+fn->throws_type = cloneType(m.throws_type.get());
+fn->is_const = m.is_const;
+fn->is_throws = m.is_throws;
+for (const auto& p : m.params) {
+    Function::Param copy_p;
+    copy_p.name = p.name;
+    copy_p.type = cloneType(p.type.get());
+    fn->params.push_back(std::move(copy_p));
+}
+
                     fn_ptr = std::move(fn);
                 }
                 result.function = fn_ptr.get();
