@@ -99,6 +99,8 @@ private:
     void registerForward(ForwardDecl& decl);
     void registerVar(VarDecl& decl);
 
+    bool isNoCopyType(const TypeView& type) const;
+
     void resolveProgram(FileProgram& program);
     void resolveNode(Node& node);
     void resolveNamespace(NamespaceDecl& ns);
