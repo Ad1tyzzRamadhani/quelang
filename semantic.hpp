@@ -127,6 +127,9 @@ private:
     void analyzeFor(Stmt& stmt);
     void analyzeArrayStream(Stmt& stmt);
 
+    void registerInterface(InterfaceDef& iface);
+    void resolveInterface(InterfaceDef& iface);
+
     // ---- types ----
     TypeView view(Type* type) const;
     TypeView view(const std::unique_ptr<Type>& type) const;
