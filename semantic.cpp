@@ -1466,6 +1466,24 @@ bool SemanticAnalyzer::isNone(const TypeView& type) const {
 
 bool SemanticAnalyzer::isAssignable(const TypeView& lhs, const TypeView& rhs) const {
     if (!lhs.valid || !rhs.valid) return false;
+        if (!lhs.modifiers.empty() == false && !lhs.base.empty() && !rhs.modifiers.empty()) {
+        if (SemanticSymbol* lhs_sym = resolveSymbol(lhs.base)) {
+            if (lhs_sym->kind == SymbolKind::Interface) {
+                TypeView rhs_val = rhs;
+                rhs_val.modifiers.pop_back();
+                if (rhs_val.modifiers.empty()) {
+                    if (SemanticSymbol* rhs_sym = resolveSymbol(rhs_val.base)) {
+                        if (auto* st = dynamic_cast<StructDef*>(rhs_sym->declaration)) {
+                            if (st->base && resolveSymbol(qualifiedName(*st->base)) == lhs_sym) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (canConvert(lhs, rhs)) return true;
     if (sameType(lhs, rhs)) return true;
     if (lhs.modifiers.size() == 1 && lhs.modifiers.back() == TypeModifier::Kind::Pointer &&
