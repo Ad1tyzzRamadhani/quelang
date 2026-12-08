@@ -5,6 +5,41 @@ Visibility ParseState::parseVisibility() {
     return Visibility::Private;
 }
 
+bool ParseState::isInterfaceMethodAhead() {
+    size_t save = pos;
+
+    try {
+        while (
+            check(TokenType::KW_CONST) ||
+            check(TokenType::KW_VOLATILE) ||
+            check(TokenType::KW_ATOMIC)
+        ) {
+            advance();
+        }
+
+        if (check(TokenType::LPAREN)) {
+            parseFuncPtrType({});
+        } else {
+            parseType();
+        }
+
+        if (!check(TokenType::IDENT)) {
+            pos = save;
+            return false;
+        }
+
+        advance();
+
+        bool result = check(TokenType::LPAREN);
+        pos = save;
+        return result;
+    } catch (...) {
+        pos = save;
+        return false;
+    }
+}
+
+
 std::unique_ptr<FileProgram> ParseState::parseProgram() {
 
     auto program = std::make_unique<FileProgram>();
@@ -630,9 +665,6 @@ std::unique_ptr<InterfaceDef> ParseState::parseInterfaceDef(Visibility visibilit
             iface->methods.push_back(std::move(method));
         } else {
             UnionDef::Field field;
-            field.line_start = peek().line;
-            field.column_start = peek().column;
-            field.file = peek().file;
 
             field.type = parseType();
 
