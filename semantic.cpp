@@ -568,8 +568,6 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
             }
         }
     }
-
-    std::unordered_set<std::string> field_names;
     for (auto& member : st.members) {
         if (auto* field = dynamic_cast<VarDecl*>(member.get())) {
             for (auto& item : field->items) {
