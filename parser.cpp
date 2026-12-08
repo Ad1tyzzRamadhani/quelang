@@ -23,6 +23,7 @@ struct ParseState {
     std::unique_ptr<Expr> parseCoalesce();
     std::unique_ptr<Expr> parseTernary();
     std::unique_ptr<Expr> parseAssign();
+    bool isInterfaceMethodAhead();
     std::vector<std::unique_ptr<Expr>> parseArgList();
     std::vector<std::unique_ptr<Expr>> parseExprList();
     Visibility parseVisibility();
