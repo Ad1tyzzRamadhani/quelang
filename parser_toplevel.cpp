@@ -50,6 +50,8 @@ std::unique_ptr<Node> ParseState::parseTopLevelDecl() {
 
         case TokenType::KW_UNION:
             return parseUnionDef(visibility);
+        case TokenType::KW_INTERFACE:
+            return parseInterfaceDef(visibility);
 
         /*
          * Kalau nanti InterfaceDef sudah ada di AST:
@@ -550,6 +552,109 @@ std::unique_ptr<NamespaceDecl> ParseState::parseNamespaceDecl() {
     return ns;
 }
 
+std::unique_ptr<InterfaceDef> ParseState::parseInterfaceDef(Visibility visibility) {
+
+    auto iface = std::make_unique<InterfaceDef>();
+
+    iface->visibility = visibility;
+    iface->line_start = peek().line;
+    iface->column_start = peek().column;
+    iface->file = peek().file;
+
+    consume(
+        TokenType::KW_INTERFACE,
+        "expected 'interface' keyword"
+    );
+
+    iface->name = parseQualifiedName();
+
+    consume(
+        TokenType::LBRACE,
+        "expected '{' to open interface body block"
+    );
+
+    while (!check(TokenType::RBRACE) &&
+           !check(TokenType::EOF_TOKEN)) {
+
+        // Jika pola berikutnya adalah `Type ident(...)` -> deklarasi method interface
+        // Jika bukan -> field statis `Type ident;`
+        if (isInterfaceMethodAhead()) {
+            InterfaceMethod method;
+            method.line_start = peek().line;
+            method.column_start = peek().column;
+            method.file = peek().file;
+
+            method.return_types = parseType();
+
+            if (!check(TokenType::IDENT))
+                error("expected method name in interface declaration");
+
+            method.name = advance().value;
+
+            consume(TokenType::LPAREN, "expected '(' after interface method name");
+
+            if (!check(TokenType::RPAREN)) {
+                while (true) {
+                    InterfaceMethod::Param param;
+                    param.type = parseType();
+
+                    if (!check(TokenType::IDENT))
+                        error("expected parameter identifier name in interface method");
+
+                    param.name = advance().value;
+
+                    if (match(TokenType::EQ)) {
+                        param.init = parseExpr();
+                    }
+
+                    method.params.push_back(std::move(param));
+
+                    if (!match(TokenType::COMMA))
+                        break;
+                }
+            }
+
+            consume(TokenType::RPAREN, "expected ')' to close parameter list in interface method");
+
+            if (match(TokenType::KW_CONST)) {
+                method.is_const = true;
+            }
+
+            if (match(TokenType::KW_THROW)) {
+                method.throws_type = parseType();
+                method.is_throws = true;
+            }
+
+            consume(TokenType::SEMICOLON, "expected ';' after interface method declaration");
+
+            iface->methods.push_back(std::move(method));
+        } else {
+            UnionDef::Field field;
+            field.line_start = peek().line;
+            field.column_start = peek().column;
+            field.file = peek().file;
+
+            field.type = parseType();
+
+            if (!check(TokenType::IDENT))
+                error("expected field name in interface declaration");
+
+            field.name = advance().value;
+
+            consume(TokenType::SEMICOLON, "expected ';' after interface field declaration");
+
+            iface->fields.push_back(std::move(field));
+        }
+    }
+
+    consume(
+        TokenType::RBRACE,
+        "expected '}' to close interface body block"
+    );
+
+    return iface;
+}
+
 std::unique_ptr<StructDef> ParseState::parseStructDef(Visibility visibility) {
 
     auto st = std::make_unique<StructDef>();
@@ -566,6 +671,14 @@ std::unique_ptr<StructDef> ParseState::parseStructDef(Visibility visibility) {
     );
 
     st->name = parseQualifiedName();
+
+    if (match(TokenType::LPAREN)) {
+        st->base = parseQualifiedName();
+        consume(
+            TokenType::RPAREN,
+            "expected ')' after base interface name in struct declaration"
+        );
+    }
 
     consume(
         TokenType::LBRACE,
