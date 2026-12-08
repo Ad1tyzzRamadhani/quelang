@@ -1518,32 +1518,25 @@ void lowerForInStmt(Stmt* stmt) {
         }
     }
 
-    std::unique_ptr<Type> cloneType(const Type* src) const {
-        if (!src) return nullptr;
-        auto dst = std::make_unique<Type>();
-        dst->file = src->file;
-        dst->line_start = src->line_start;
-        dst->column_start = src->column_start;
-        dst->is_array = src->is_array;
-        dst->unsized_array = src->unsized_array;
-        dst->qualifiers = src->qualifiers;
-        dst->bit_width = src->bit_width ? std::make_unique<Literal>(*src->bit_width) : nullptr;
-        for (const auto& dim : src->array_dims) {
-            if (dim) dst->array_dims.push_back(std::make_unique<Literal>(*dim));
-        }
-
-        for (const auto& mod : src->modifiers) {
-            dst->modifiers.push_back(cloneTypeModifier(mod));
-        }
-
-        if (src->base) {
-            auto newBase = std::make_unique<QualifiedName>();
-            newBase->parts = src->base->parts;
-            newBase->is_absolute = src->base->is_absolute;
-            dst->base = std::move(newBase);
-        }
-        return dst;
+    static std::unique_ptr<Type> cloneType(const Type* src) {
+    if (!src) return nullptr;
+    auto out = std::make_unique<Type>();
+    out->qualifiers = src->qualifiers;
+    out->is_array = src->is_array;
+    out->unsized_array = src->unsized_array;
+    out->modifiers = src->modifiers;
+    if (src->base) {
+        out->base = std::make_unique<QualifiedName>(*src->base);
     }
+    if (src->bit_width) {
+        out->bit_width = std::make_unique<Literal>(*src->bit_width);
+    }
+    for (const auto& dim : src->array_dims) {
+        if (dim) out->array_dims.push_back(std::make_unique<Literal>(*dim));
+    }
+    return out;
+}
+
 
     std::unique_ptr<Expr> makeIdentExpr(const std::string& name, bool isAbs = false) const {
         auto expr = std::make_unique<Expr>();
