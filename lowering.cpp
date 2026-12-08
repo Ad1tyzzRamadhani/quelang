@@ -1593,6 +1593,16 @@ private:
         if (!st) return;
         auto& fieldList = struct_fields_[mangledStructName];
         fieldList.clear();
+
+        std::unordered_set<std::string> existingMemberNames;
+        for (const auto& mem : st->members) {
+            if (auto vd = dynamic_cast<VarDecl*>(mem.get())) {
+                for (const auto& it : vd->items) {
+                    existingMemberNames.insert(it.name);
+                }
+            }
+        }
+
         std::vector<std::unique_ptr<Node>> composedMembers;
 
         if (st->base && !st->base->parts.empty()) {
@@ -1607,13 +1617,16 @@ private:
                     size_t arrCnt = arrayElemCount(f.type.get());
                     fieldList.push_back({f.name, fType, isPtr, arrCnt});
 
-                    VarDecl injectedField;
-                    injectedField.visibility = Visibility::Public;
-                    injectedField.type = cloneType(f.type.get());
-                    VarDecl::Item item;
-                    item.name = f.name;
-                    injectedField.items.push_back(std::move(item));
-                    composedMembers.push_back(std::make_unique<VarDecl>(std::move(injectedField)));
+                    if (!existingMemberNames.count(f.name)) {
+                        VarDecl injectedField;
+                        injectedField.visibility = Visibility::Public;
+                        injectedField.type = cloneType(f.type.get());
+                        VarDecl::Item item;
+                        item.name = f.name;
+                        injectedField.items.push_back(std::move(item));
+                        composedMembers.push_back(std::make_unique<VarDecl>(std::move(injectedField)));
+                        existingMemberNames.insert(f.name);
+                    }
                 }
             }
         }
@@ -1632,6 +1645,7 @@ private:
         }
         st->members = std::move(composedMembers);
     }
+
 
     bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
         if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
@@ -1753,13 +1767,19 @@ private:
         vtPtrType->modifiers.push_back(std::move(pMod));
         vtCast->cast.target = std::move(vtPtrType);
 
+        // Dereference ((Base_VTable*)obj.vtable) -> get (*((Base_VTable*)obj.vtable)).get_id
+        auto vtDeref = std::make_unique<Expr>();
+        vtDeref->kind = Expr::Kind::Unary;
+        vtDeref->unary.op = UnaryOp::Deref;
+        vtDeref->unary.expr = std::move(vtCast);
+
         auto fnPtrAccess = std::make_unique<Expr>();
         fnPtrAccess->kind = Expr::Kind::Postfix;
-        fnPtrAccess->postfix.base = std::move(vtCast);
-        Expr::PostfixOp arrowOp;
-        arrowOp.kind = Expr::PostfixOp::Kind::Arrow;
-        arrowOp.name = memOp.name;
-        fnPtrAccess->postfix.ops.push_back(std::move(arrowOp));
+        fnPtrAccess->postfix.base = std::move(vtDeref);
+        Expr::PostfixOp memberOp;
+        memberOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        memberOp.name = memOp.name;
+        fnPtrAccess->postfix.ops.push_back(std::move(memberOp));
         lowerArrowInPostfix(fnPtrAccess.get());
 
         auto newCall = std::make_unique<Expr>();
