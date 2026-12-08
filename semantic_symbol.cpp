@@ -17,6 +17,7 @@ enum class SymbolKind {
     Parameter,
     Field,
     Constructor,
+    Interface, 
     Destructor,
     ForwardStruct,
     ForwardFunction,
