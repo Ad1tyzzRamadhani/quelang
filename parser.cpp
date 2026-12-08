@@ -35,6 +35,7 @@ struct ParseState {
     std::unique_ptr<EnumDef> parseEnumDef(Visibility visibility);
     std::unique_ptr<UnionDef> parseUnionDef(Visibility visibility);
     std::unique_ptr<StructDef> parseStructDef(Visibility visibility);
+    std::unique_ptr<InterfaceDef> parseInterfaceDef(Visibility visibility);
     bool isPrimitiveType(TokenType t);
     bool isForwardDeclAhead();
     bool isStructInit();
