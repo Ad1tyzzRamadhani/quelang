@@ -45,7 +45,23 @@ private:
     std::unordered_map<std::string, std::vector<FieldMeta>> union_fields_;
     std::unordered_map<std::string, size_t> enum_sizes_;
 
+    struct InterfaceMethodMeta {
+        std::string name;
+        std::string mangledReturnType;
+        std::vector<std::string> paramTypes;
+        bool is_const = false;
+        bool is_throws = false;
+    };
 
+    struct InterfaceMeta {
+        std::string name;
+        std::vector<UnionDef::Field> fields;
+        std::vector<InterfaceMethodMeta> methods;
+    };
+
+    std::unordered_map<std::string, InterfaceMeta> interfaces_;
+    std::unordered_map<std::string, std::string> struct_parent_iface_; // mangledStruct -> mangledIface
+    std::unordered_map<std::string, std::string> var_interface_types_;  // varName -> mangledIface
     std::vector<NamespaceContext> ns_stack_;
     std::unordered_set<std::string> ns_vars_;
     std::unordered_map<std::string, std::unordered_set<std::string>> ns_all_symbols_;
@@ -1589,6 +1605,16 @@ void lowerForInStmt(Stmt* stmt) {
         }
     }
 
+    bool isInterfaceTypeName(const std::string& typeName, std::string& outIface) const {
+        std::string resolved = resolveQualifiedParts({typeName});
+        if (interfaces_.count(resolved)) {
+            outIface = resolved;
+            return true;
+        }
+        return false;
+    }    
+
+
     /*void collectStructFields(StructDef* st, const std::string& mangledStructName) {
         if (!st) return;
         auto& fieldList = struct_fields_[mangledStructName];
@@ -1615,6 +1641,31 @@ void lowerForInStmt(Stmt* stmt) {
         if (!st) return;
         auto& fieldList = struct_fields_[mangledStructName];
         fieldList.clear();
+        std::vector<std::unique_ptr<Node>> composedMembers;
+
+       if (st->base && !st->base->parts.empty()) {
+        std::string ifaceName = resolveQualifiedParts(st->base->parts);
+        auto it = interfaces_.find(ifaceName);
+        if (it != interfaces_.end()) {
+            struct_parent_iface_[mangledStructName] = ifaceName;
+            for (const auto& f : it->second.fields) {
+                std::string fType = (f.type && f.type->base && !f.type->base->parts.empty())
+                    ? resolveQualifiedParts(f.type->base->parts) : "";
+                bool isPtr = isPointerLikeType(f.type.get());
+                size_t arrCnt = arrayElemCount(f.type.get());
+                fieldList.push_back({f.name, fType, isPtr, arrCnt});
+
+                VarDecl injectedField;
+                injectedField.visibility = Visibility::Public;
+                injectedField.type = cloneType(f.type.get());
+                VarDecl::Item item;
+                item.name = f.name;
+                injectedField.items.push_back(std::move(item));
+                composedMembers.push_back(std::make_unique<VarDecl>(std::move(injectedField)));
+            }
+        }
+       }
+        
         for (const auto& mem : st->members) {
             if (auto vd = dynamic_cast<VarDecl*>(mem.get())) {
                 std::string fType = (vd->type && vd->type->base && !vd->type->base->parts.empty())
