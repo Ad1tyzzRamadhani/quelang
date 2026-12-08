@@ -138,6 +138,40 @@ private:
         }
     }
 
+    std::unique_ptr<Expr> createDefaultReturnExpr(const Type* retType) const {
+        if (!retType || !retType->base || retType->base->parts.empty()) {
+            return makeNullLiteral();
+        }
+        const std::string& baseName = retType->base->parts.back();
+        if (isPointerLikeType(retType) || baseName == "ptr") {
+            return makeNullLiteral();
+        }
+        if (baseName == "bool") {
+            auto b = std::make_unique<Expr>();
+            b->kind = Expr::Kind::Literal;
+            b->literal = std::make_unique<Literal>();
+            b->literal->kind = Literal::Kind::False;
+            b->literal->value = "false";
+            return b;
+        }
+        if (baseName == "float" || baseName == "double" || baseName == "f32" ||
+            baseName == "f64" || baseName == "flong") {
+            auto f = std::make_unique<Expr>();
+            f->kind = Expr::Kind::Literal;
+            f->literal = std::make_unique<Literal>();
+            f->literal->kind = Literal::Kind::Float;
+            f->literal->value = "0.0";
+            return f;
+        }
+        auto num = std::make_unique<Expr>();
+        num->kind = Expr::Kind::Literal;
+        num->literal = std::make_unique<Literal>();
+        num->literal->kind = Literal::Kind::Number;
+        num->literal->value = "0";
+        return num;
+    }
+
+
     size_t sizeofRaw(const std::string& name, bool isPtr, std::unordered_set<std::string>& seen) const {
         if (isPtr || name == "ptr") return 8;
         if (name == "bool" || name == "char" || name == "i8" || name == "byte") return 1;
@@ -3108,39 +3142,6 @@ void LoweringEngine::lowerStmt(Stmt* stmt) {
 
         default:
             break;
-    }
-
-    std::unique_ptr<Expr> createDefaultReturnExpr(const Type* retType) const {
-        if (!retType || !retType->base || retType->base->parts.empty()) {
-            return makeNullLiteral();
-        }
-        const std::string& baseName = retType->base->parts.back();
-        if (isPointerLikeType(retType) || baseName == "ptr") {
-            return makeNullLiteral();
-        }
-        if (baseName == "bool") {
-            auto b = std::make_unique<Expr>();
-            b->kind = Expr::Kind::Literal;
-            b->literal = std::make_unique<Literal>();
-            b->literal->kind = Literal::Kind::False;
-            b->literal->value = "false";
-            return b;
-        }
-        if (baseName == "float" || baseName == "double" || baseName == "f32" ||
-            baseName == "f64" || baseName == "flong") {
-            auto f = std::make_unique<Expr>();
-            f->kind = Expr::Kind::Literal;
-            f->literal = std::make_unique<Literal>();
-            f->literal->kind = Literal::Kind::Float;
-            f->literal->value = "0.0";
-            return f;
-        }
-        auto num = std::make_unique<Expr>();
-        num->kind = Expr::Kind::Literal;
-        num->literal = std::make_unique<Literal>();
-        num->literal->kind = Literal::Kind::Number;
-        num->literal->value = "0";
-        return num;
     }
 
 }
