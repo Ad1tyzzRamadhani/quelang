@@ -2417,27 +2417,28 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMember(
         return findMemberInStruct(*st, name);
     if (auto* un = dynamic_cast<UnionDef*>(s->declaration))
         return findMemberInUnion(*un, name);
-        if (auto* iface = dynamic_cast<InterfaceDef*>(s->declaration)) {
+    if (auto* iface = dynamic_cast<InterfaceDef*>(s->declaration)) {
         for (const auto& f : iface->fields) {
             if (f.name == name) {
-                result.found = true;
-                result.type = f.type.get();
-                result.visibility = Visibility::Public;
-                result.is_function = false;
-                return result;
+                    result.found = true;
+                    result.type = f.type.get();
+                    result.visibility = Visibility::Public;
+                    result.is_function = false;
+                    return result;
+                }
             }
-        }
-        for (const auto& m : iface->methods) {
-            if (m.name == name) {
-                result.found = true;
-                result.type = m.return_types.get();
-                result.visibility = Visibility::Public;
-                result.is_function = true;
-                return result;
+            for (const auto& m : iface->methods) {
+                if (m.name == name) {
+                    result.found = true;
+                    result.type = m.return_types.get();
+                    result.visibility = Visibility::Public;
+                    result.is_function = true;
+                    result.interface_method = &m;
+                    return result;
+                }
             }
+            return result;
         }
-        return result;
-    }
 
     return result;
 }
@@ -2637,6 +2638,7 @@ std::cout << "CURRENT MODIFIERS: "
                 
                 pending_symbol = nullptr;
                 pending_function = m.function;
+                pending_interface_method = m.interface_method;
                 pending_owner = current.base;
                 current = m.is_function ? TypeView{} : resolveTypeView(view(m.type), member_owner);
                 if (!m.is_function) {
@@ -2927,7 +2929,29 @@ std::cerr << "==================\n";*/
                         ok = false;
                     }
                     if (!ok) return {};
-                } else {
+                } else if (pending_interface_method) {
+    if (pending_interface_method->params.size() != op.args.size()) {
+        error(expr, "method '" + pending_interface_method->name + "' expects " +
+            std::to_string(pending_interface_method->params.size()) +
+            " argument(s), got " + std::to_string(op.args.size()));
+        return {};
+    }
+    bool ok = true;
+    for (size_t i = 0; i < op.args.size(); ++i) {
+        TypeView actual = analyzeExpr(op.args[i].get());
+        TypeView expected = view(pending_interface_method->params[i].type.get());
+        if (!isAssignable(expected, actual)) {
+            error(op.args[i].get(), "argument " + std::to_string(i + 1) +
+                " of '" + pending_interface_method->name + "' expects " +
+                typeString(expected) + ", got " + typeString(actual));
+            ok = false;
+        }
+    }
+    if (!ok) return {};
+    ret = view(pending_interface_method->return_types.get());
+}
+
+            else {
                     error(expr, "expression is not callable");
                     return {};
                 }
