@@ -301,6 +301,17 @@ private:
         }
 
         std::string resolvedBase = resolveKnownStructName(joined);
+
+        std::string ifaceName;
+if (!resolvedBase.empty() && isInterfaceTypeName(resolvedBase, ifaceName)) {
+    if (!varName.empty()) {
+        var_interface_types_[varName] = ifaceName;
+    }
+    if (type->base && !type->base->parts.empty()) {
+        type->base->parts = {ifaceName + "__FatPtr"};
+    }
+}
+
         
         if (resolvedBase.empty()) {
             resolvedBase = resolveKnownStructName(type->base->parts.back());
@@ -1678,8 +1689,11 @@ void lowerForInStmt(Stmt* stmt) {
                 for (const auto& it : vd->items) {
                     fieldList.push_back({it.name, fType, isPtr, arrCnt});
                 }
+               
             }
+            composedMembers.push_back(std::move(mem));
         }
+        st->members = std::move(composedMembers);
     }
 
 bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
@@ -2056,6 +2070,10 @@ void emitStructVtableInstance(
                 }
 
                 lowerArrowInPostfix(expr);
+                if (tryLowerInterfaceMethodCall(expr)) {
+    break;
+}
+
 
                 // 2. Ubah pemanggilan method `obj.meth1(args)` / `ptr->meth1(args)`
                 //    menjadi `<StructMangled>_meth1(&obj, args)` / `<StructMangled>_meth1(ptr, args)`
@@ -2380,6 +2398,12 @@ void emitStructVtableInstance(
             }
             collectStructFields(st, mangledStructName);
 
+            auto parentIt = struct_parent_iface_.find(mangledStructName);
+if (parentIt != struct_parent_iface_.end()) {
+    emitStructVtableInstance(mangledStructName, parentIt->second, outDecls);
+}
+
+
             std::vector<std::unique_ptr<Node>> remainingMembers;
             for (auto& mem : st->members) {
                 if (auto vd = dynamic_cast<VarDecl*>(mem.get())) {
@@ -2519,6 +2543,11 @@ public:
         struct_fields_.clear();
         var_struct_types_.clear();
         func_return_struct_types_.clear();
+        interfaces_.clear();
+struct_parent_iface_.clear();
+var_interface_types_.clear();
+emitted_iface_support_.clear();
+
 
         // Pass 1: Kumpulkan fungsi throws, simbol namespace, serta metadata struct/field/method/ctor
         for (auto& node : program->decls) {
@@ -2551,7 +2580,31 @@ public:
                         en->underlying_type ? sizeofType(en->underlying_type.get()) : 4;
             } else if (auto ns = dynamic_cast<NamespaceDecl*>(node.get())) {
                 collectNamespaceSymbols(ns, "");
+            } else if (auto iface = dynamic_cast<InterfaceDef*>(node.get())) {
+    if (iface->name && !iface->name->parts.empty()) {
+        std::string ifaceName = iface->name->parts.back();
+        InterfaceMeta meta;
+        meta.name = ifaceName;
+        for (const auto& f : iface->fields) {
+            meta.fields.push_back({f.name, cloneType(f.type.get())});
+        }
+        for (const auto& m : iface->methods) {
+            InterfaceMethodMeta mm;
+            mm.name = m.name;
+            mm.mangledReturnType = (m.return_types && m.return_types->base && !m.return_types->base->parts.empty())
+                ? resolveQualifiedParts(m.return_types->base->parts) : "void";
+            mm.is_const = m.is_const;
+            mm.is_throws = m.is_throws;
+            for (const auto& p : m.params) {
+                std::string pt = (p.type && p.type->base && !p.type->base->parts.empty())
+                    ? resolveQualifiedParts(p.type->base->parts) : "";
+                mm.paramTypes.push_back(pt);
             }
+            meta.methods.push_back(std::move(mm));
+        }
+        interfaces_[ifaceName] = std::move(meta);
+    }
+
         }
 
         // Pass 2: Ratakan namespace, method, dan constructor + selesaikan resolusi nama
@@ -2787,6 +2840,17 @@ private:
                 lowerExpr(stmt->expr_stmt.get());
                 std::vector<std::unique_ptr<Stmt>> prefix;
                 collectAndLowerCoalesceInExpr(stmt->expr_stmt.get(), prefix);
+                std::vector<std::unique_ptr<Stmt>> ifaceAssignStmts;
+if (tryLowerInterfaceAssign(stmt->expr_stmt.get(), ifaceAssignStmts)) {
+    auto blk = std::make_unique<Stmt>();
+    blk->kind = Stmt::Kind::Block;
+    for (auto& s : ifaceAssignStmts) {
+        blk->block.stmts.push_back(std::move(s));
+    }
+    *stmt = std::move(*blk);
+    break;
+}
+
                 if (!prefix.empty()) {
                     auto blk = std::make_unique<Stmt>();
                     blk->kind = Stmt::Kind::Block;
