@@ -364,10 +364,42 @@ struct Destructor : Node {
     std::unique_ptr<Stmt> body;
 };
 
+// Deklarasi Method di dalam Interface (belum ada body)
+struct InterfaceMethod : Node {
+    std::unique_ptr<Type> return_types;
+    std::string name;
+
+    struct Param {
+        std::unique_ptr<Type> type;
+        std::string name;
+        std::unique_ptr<Expr> init;
+    };
+    std::vector<Param> params;
+
+    std::unique_ptr<Type> throws_type;
+    bool is_const = false;
+    bool is_noreturn = false;
+    bool is_throws = false;
+};
+
+// Definisi Interface (field untuk static composition, method untuk dynamic dispatch)
+struct InterfaceDef : Node {
+    Visibility visibility = Visibility::Private;
+    std::unique_ptr<QualifiedName> name;
+
+    // Field statis yang akan di-compose ke layout struct turunan
+    std::vector<UnionDef::Field> fields;
+
+    // Method dinamis yang masuk ke vtable / fat pointer
+    std::vector<InterfaceMethod> methods;
+};
+
+
 struct StructDef : Node {
     Visibility visibility = Visibility::Private;
     std::unique_ptr<QualifiedName> name;
     std::vector<std::unique_ptr<Node>> members;
+    std::unique_ptr<QualifiedName> base;
     std::unique_ptr<Constructor> ctor;
     std::unique_ptr<Destructor> dtor;
     std::unique_ptr<Constructor> default_ctor;
