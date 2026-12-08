@@ -29,13 +29,25 @@ bool SemanticAnalyzer::analyze(FileProgram& program) {
     return !hasErrors();
 }
 
+static std::unique_ptr<Type> cloneType(const Type* src);
+
+static TypeModifier cloneModifier(const TypeModifier& mod) {
+    TypeModifier copy;
+    copy.kind = mod.kind;
+    copy.func_return = cloneType(mod.func_return.get());
+    copy.throws_type = cloneType(mod.throws_type.get());
+    for (const auto& p : mod.func_params) {
+        if (p) copy.func_params.push_back(cloneType(p.get()));
+    }
+    return copy;
+}
+
 static std::unique_ptr<Type> cloneType(const Type* src) {
     if (!src) return nullptr;
     auto out = std::make_unique<Type>();
     out->qualifiers = src->qualifiers;
     out->is_array = src->is_array;
     out->unsized_array = src->unsized_array;
-    out->modifiers = src->modifiers;
     if (src->base) {
         out->base = std::make_unique<QualifiedName>(*src->base);
     }
@@ -45,8 +57,13 @@ static std::unique_ptr<Type> cloneType(const Type* src) {
     for (const auto& dim : src->array_dims) {
         if (dim) out->array_dims.push_back(std::make_unique<Literal>(*dim));
     }
+    out->modifiers.reserve(src->modifiers.size());
+    for (const auto& mod : src->modifiers) {
+        out->modifiers.push_back(cloneModifier(mod));
+    }
     return out;
 }
+
 
 
 bool SemanticAnalyzer::hasErrors() const {
