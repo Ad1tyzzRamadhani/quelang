@@ -29,6 +29,26 @@ bool SemanticAnalyzer::analyze(FileProgram& program) {
     return !hasErrors();
 }
 
+static std::unique_ptr<Type> cloneType(const Type* src) {
+    if (!src) return nullptr;
+    auto out = std::make_unique<Type>();
+    out->qualifiers = src->qualifiers;
+    out->is_array = src->is_array;
+    out->unsized_array = src->unsized_array;
+    out->modifiers = src->modifiers;
+    if (src->base) {
+        out->base = std::make_unique<QualifiedName>(*src->base);
+    }
+    if (src->bit_width) {
+        out->bit_width = std::make_unique<Literal>(*src->bit_width);
+    }
+    for (const auto& dim : src->array_dims) {
+        if (dim) out->array_dims.push_back(std::make_unique<Literal>(*dim));
+    }
+    return out;
+}
+
+
 bool SemanticAnalyzer::hasErrors() const {
     return std::any_of(
         diagnostics_.begin(), diagnostics_.end(),
