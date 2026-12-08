@@ -1507,7 +1507,7 @@ bool SemanticAnalyzer::validateTypeBase(const std::string& name, const Node* whe
         }
     }
     
-    if (symbol->kind != SymbolKind::Struct && symbol->kind != SymbolKind::Enum &&
+    if (symbol->kind != SymbolKind::Struct && symbol->kind != SymbolKind::Enum && symbol->kind != SymbolKind::Interface &&
         symbol->kind != SymbolKind::Union && symbol->kind != SymbolKind::ForwardStruct) {
         error(where, "'" + name + "' is not a type");
         return false;
@@ -2328,6 +2328,22 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMemberInStruct(
                 return result;
             }
         }
+        if (!result.found && st.base && !st.base->parts.empty()) {
+        if (SemanticSymbol* base_sym = resolveSymbol(qualifiedName(*st.base))) {
+            if (auto* iface = dynamic_cast<InterfaceDef*>(base_sym->declaration)) {
+                for (const auto& f : iface->fields) {
+                    if (f.name == name) {
+                        result.found = true;
+                        result.type = f.type.get();
+                        result.visibility = Visibility::Public;
+                        result.is_function = false;
+                        return result;
+                    }
+                }
+            }
+        }
+    }
+
     }
     return result;
 }
@@ -2383,6 +2399,28 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMember(
         return findMemberInStruct(*st, name);
     if (auto* un = dynamic_cast<UnionDef*>(s->declaration))
         return findMemberInUnion(*un, name);
+        if (auto* iface = dynamic_cast<InterfaceDef*>(s->declaration)) {
+        for (const auto& f : iface->fields) {
+            if (f.name == name) {
+                result.found = true;
+                result.type = f.type.get();
+                result.visibility = Visibility::Public;
+                result.is_function = false;
+                return result;
+            }
+        }
+        for (const auto& m : iface->methods) {
+            if (m.name == name) {
+                result.found = true;
+                result.type = m.return_types.get();
+                result.visibility = Visibility::Public;
+                result.is_function = true;
+                return result;
+            }
+        }
+        return result;
+    }
+
     return result;
 }
 
