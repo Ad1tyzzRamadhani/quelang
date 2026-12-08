@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
-#include <unordered_map>
 #include <functional>
+#include <iostream>
+#include <limits>
+#include <typeinfo>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -53,12 +57,12 @@ void SemanticAnalyzer::error(const Node* node, const std::string& message) {
         d.line = node->line_start;
         d.column = node->column_start;
         if (d.line <= 0 || d.column <= 0) {
-            std::cerr << "[DEBUG] Node type " << typeid(*node).name() 
-                      << " has invalid position: line=" << d.line 
+            std::cerr << "[DEBUG] Node type " << typeid(*node).name()
+                      << " has invalid position: line=" << d.line
                       << ", col=" << d.column << "\n";
-        } else {
-            std::cerr << "[DEBUG] error() called with nullptr node for message: " << message << "\n";
         }
+    } else {
+        std::cerr << "[DEBUG] error() called with nullptr node for message: " << message << "\n";
     }
     diagnostics_.push_back(std::move(d));
 }
@@ -111,18 +115,9 @@ SemanticSymbol* SemanticAnalyzer::resolveQualified(const QualifiedName& name) co
     if (name.is_absolute) {
         std::string full = joinQualified(name.parts);
         SemanticSymbol* symbol = symbols_.lookup(full);
-        
         if (!symbol) {
-            return nullptr; // Biarkan penanganan error "unknown identifier" berjalan
+            return nullptr;
         }
-
-        // Validasi: Apakah simbol ini benar-benar variabel global / static / thread_local?
-        // (Sesuaikan dengan jenis SymbolKind atau properti deklarasi VarDecl-nya)
-        if (symbol->kind != SymbolKind::Variable) {
-            // Bisa Anda lempar error jika mencoba pakai '::' untuk selain variabel global
-            return symbol; // atau batasi jika hanya untuk variabel
-        }
-
         return symbol;
     }
     const std::string full = qualifiedName(name);
@@ -160,46 +155,31 @@ SemanticSymbol* SemanticAnalyzer::resolveSymbol(const std::string& name) const {
         if (auto* s = symbols_.lookup(name)) return s;
         if (!current_struct_.empty()) {
             std::string owner = current_struct_;
-
             while (!owner.empty()) {
-                if (auto* symbol =
-                        symbols_.lookup(owner + "::" + name)) {
+                if (auto* symbol = symbols_.lookup(owner + "::" + name)) {
                     return symbol;
                 }
-
                 const size_t pos = owner.rfind("::");
-                if (pos == std::string::npos)
-                    break;
-
+                if (pos == std::string::npos) break;
                 owner.erase(pos);
             }
         }
-        
         return resolveSymbolInNamespace(name);
     }
 
     if (!current_struct_.empty()) {
         std::string owner = current_struct_;
-
         while (!owner.empty()) {
-            if (auto* symbol =
-                    symbols_.lookup(owner + "::" + name)) {
+            if (auto* symbol = symbols_.lookup(owner + "::" + name)) {
                 return symbol;
             }
-
             const size_t pos = owner.rfind("::");
-            if (pos == std::string::npos)
-                break;
-
+            if (pos == std::string::npos) break;
             owner.erase(pos);
         }
     }
 
-    // Then the active namespace and its parents.
     return resolveSymbolInNamespace(name);
-
-    //if (auto* s = symbols_.lookup(name)) return s;
-    //return resolveSymbolInNamespace(name);
 }
 
 void SemanticAnalyzer::registerProgram(FileProgram& program) {
@@ -220,25 +200,22 @@ void SemanticAnalyzer::registerNode(Node& node) {
 }
 
 void SemanticAnalyzer::registerVar(VarDecl& decl) {
-    // VarDecl yang diproses di registerVar selalu berada di luar fungsi
-    // (top-level file atau langsung di dalam namespace).
     const bool is_global = function_stack_.empty();
     const std::string ns = currentNamespace();
 
     for (auto& item : decl.items) {
         auto symbol = std::make_unique<SemanticSymbol>();
-        symbol->name = ns.empty()
-            ? item.name
-            : ns + "::" + item.name;
+        symbol->name = ns.empty() ? item.name : ns + "::" + item.name;
         symbol->qualified_name = symbol->name;
         symbol->kind = SymbolKind::Variable;
         symbol->declaration = &decl;
         symbol->visibility = decl.visibility;
         symbol->type = decl.type.get();
-        symbol->is_static = decl.is_static || is_global; // opsional: sesuaikan jika is_static punya arti terpisah
+        symbol->is_static = decl.is_static || is_global;
         symbol->is_extern = decl.is_extern;
         symbol->is_atomic = decl.is_atomic;
         symbol->is_defined = true;
+        symbol->state = SymbolState::Valid;
 
         if (is_global && !decl.is_static && !decl.is_extern) {
             bool is_const = false;
@@ -263,9 +240,12 @@ void SemanticAnalyzer::registerVar(VarDecl& decl) {
         declareSymbol(std::move(symbol), &decl);
     }
 }
+
 void SemanticAnalyzer::registerFunction(Function& fn) {
     auto symbol = std::make_unique<SemanticSymbol>();
-    symbol->name = currentNamespace().empty() ? qualifiedName(fn.name) : currentNamespace() + "::" + qualifiedName(fn.name);
+    symbol->name = currentNamespace().empty()
+        ? qualifiedName(fn.name)
+        : currentNamespace() + "::" + qualifiedName(fn.name);
     symbol->kind = SymbolKind::Function;
     symbol->declaration = &fn;
     symbol->visibility = fn.visibility;
@@ -290,7 +270,9 @@ void SemanticAnalyzer::registerFunction(Function& fn) {
 
 void SemanticAnalyzer::registerForward(ForwardDecl& decl) {
     auto symbol = std::make_unique<SemanticSymbol>();
-    symbol->name = currentNamespace().empty() ? qualifiedName(decl.name) : currentNamespace() + "::" + qualifiedName(decl.name);
+    symbol->name = currentNamespace().empty()
+        ? qualifiedName(decl.name)
+        : currentNamespace() + "::" + qualifiedName(decl.name);
     symbol->kind = decl.kind == ForwardDecl::Kind::Struct
         ? SymbolKind::ForwardStruct
         : SymbolKind::ForwardFunction;
@@ -321,7 +303,9 @@ void SemanticAnalyzer::registerForward(ForwardDecl& decl) {
 
 void SemanticAnalyzer::registerStruct(StructDef& st) {
     auto symbol = std::make_unique<SemanticSymbol>();
-    symbol->name = currentNamespace().empty() ? qualifiedName(st.name) : currentNamespace() + "::" + qualifiedName(st.name);
+    symbol->name = currentNamespace().empty()
+        ? qualifiedName(st.name)
+        : currentNamespace() + "::" + qualifiedName(st.name);
     symbol->kind = SymbolKind::Struct;
     symbol->declaration = &st;
     symbol->visibility = st.visibility;
@@ -329,9 +313,8 @@ void SemanticAnalyzer::registerStruct(StructDef& st) {
     symbol->default_field = st.default_field.value_or("");
     symbol->qualified_name = symbol->name;
     declareSymbol(std::move(symbol), &st);
-    // Register nested type declarations, including nested enums.
-    namespace_stack_.push_back(qualifiedName(st.name));
 
+    namespace_stack_.push_back(qualifiedName(st.name));
     for (auto& member : st.members) {
         if (auto* en = dynamic_cast<EnumDef*>(member.get())) {
             registerEnum(*en);
@@ -343,8 +326,22 @@ void SemanticAnalyzer::registerStruct(StructDef& st) {
             registerUnion(*nested_union);
         }
     }
-
     namespace_stack_.pop_back();
+}
+
+void SemanticAnalyzer::registerInterface(InterfaceDef& iface) {
+    const std::string iface_name = currentNamespace().empty()
+        ? qualifiedName(iface.name)
+        : currentNamespace() + "::" + qualifiedName(iface.name);
+
+    auto symbol = std::make_unique<SemanticSymbol>();
+    symbol->name = iface_name;
+    symbol->qualified_name = iface_name;
+    symbol->kind = SymbolKind::Interface;
+    symbol->declaration = &iface;
+    symbol->visibility = iface.visibility;
+    symbol->is_defined = true;
+    declareSymbol(std::move(symbol), &iface);
 }
 
 void SemanticAnalyzer::registerEnum(EnumDef& en) {
@@ -361,8 +358,6 @@ void SemanticAnalyzer::registerEnum(EnumDef& en) {
     symbol->qualified_name = enum_name;
     declareSymbol(std::move(symbol), &en);
 
-    // Enum items are real semantic symbols so qualified names such as
-    // EnumName::Item can be resolved without inventing a second lookup path.
     for (auto& item : en.items) {
         auto item_symbol = makeEnumItemSymbol(item, en);
         item_symbol->name = enum_name + "::" + item.name;
@@ -373,7 +368,9 @@ void SemanticAnalyzer::registerEnum(EnumDef& en) {
 
 void SemanticAnalyzer::registerUnion(UnionDef& un) {
     auto symbol = std::make_unique<SemanticSymbol>();
-    symbol->name = currentNamespace().empty() ? qualifiedName(un.name) : currentNamespace() + "::" + qualifiedName(un.name);
+    symbol->name = currentNamespace().empty()
+        ? qualifiedName(un.name)
+        : currentNamespace() + "::" + qualifiedName(un.name);
     symbol->kind = SymbolKind::Union;
     symbol->declaration = &un;
     symbol->visibility = un.visibility;
@@ -392,14 +389,11 @@ void SemanticAnalyzer::registerNamespace(NamespaceDecl& ns) {
     symbol->qualified_name = symbol->name;
     declareSymbol(std::move(symbol), &ns);
 
-    const std::string old = currentNamespace();
     namespace_stack_.push_back(qualifiedName(ns.name));
-    // Declarations inside a namespace keep their AST qualified names.
     for (auto& item : ns.items) {
         if (item) registerNode(*item);
     }
     namespace_stack_.pop_back();
-    (void)old;
 }
 
 void SemanticAnalyzer::resolveProgram(FileProgram& program) {
@@ -444,12 +438,10 @@ void SemanticAnalyzer::resolveVar(VarDecl& decl) {
                 if (decl.type->array_dims.empty()) {
                     error(item.init.get(), "array literal requires an array declaration type");
                 } else {
-                    // Type represents the element type; array_dims represents the
-                    // array shape in the current AST. Keep that representation
-                    // instead of inventing an array TypeModifier.
                     std::vector<int> dims;
-                    for(auto& dim : decl.type->array_dims)
-                    dims.push_back(std::stoi(dim->value));
+                    for (auto& dim : decl.type->array_dims) {
+                        dims.push_back(std::stoi(dim->value));
+                    }
                     TypeView init = analyzeArrayLiteral(item.init.get(), dims);
                     if (init.valid && !sameType(target, init)) {
                         error(item.init.get(), "array literal element type " +
@@ -489,7 +481,14 @@ void SemanticAnalyzer::resolveVar(VarDecl& decl) {
                     error(item.init.get(), "struct initializer requires a struct type, got " + typeString(target));
                 }
             } else {
+                const bool is_explicit_move =
+                    item.init->kind == Expr::Kind::Move ||
+                    (item.init->kind == Expr::Kind::Unary && item.init->unary.op == UnaryOp::Move);
                 TypeView init = analyzeExpr(item.init.get());
+                if (init.valid && isNoCopyType(init) && !is_explicit_move) {
+                    error(item.init.get(), "cannot copy NoCopy pointer/value of type " +
+                        typeString(init) + "; use 'move' to transfer ownership");
+                }
                 if (!isAssignable(target, init) && !target.is_coroutine) {
                     error(item.init.get(), "cannot initialize '" + item.name + "' of type " +
                         typeString(target) + " with " + typeString(init));
@@ -531,8 +530,6 @@ void SemanticAnalyzer::resolveUnion(UnionDef& un) {
 
 void SemanticAnalyzer::resolveStruct(StructDef& st) {
     const std::string old_struct = current_struct_;
-    //current_struct_ = qualifiedName(st.name);
-
     const std::string local_name = qualifiedName(st.name);
     const std::string ns = currentNamespace();
 
@@ -543,10 +540,6 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
             ? local_name
             : ns + "::" + local_name;
     }
-
-    /*current_struct_ = ns.empty()
-        ? local_name
-        : ns + "::" + local_name;*/
 
     std::unordered_set<std::string> field_names;
     InterfaceDef* base_iface = nullptr;
@@ -568,6 +561,7 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
             }
         }
     }
+
     for (auto& member : st.members) {
         if (auto* field = dynamic_cast<VarDecl*>(member.get())) {
             for (auto& item : field->items) {
@@ -583,7 +577,7 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
         }
     }
 
-        if (base_iface) {
+    if (base_iface) {
         for (const auto& im : base_iface->methods) {
             MemberInfo impl = findMemberInStruct(st, im.name);
             if (!impl.found || !impl.is_function || !impl.function) {
@@ -619,35 +613,18 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
         }
     }
 
-
     if (st.default_field) {
-    const std::string& default_name = *st.default_field;
-
-    if (field_names.find(default_name) == field_names.end()) {
-        error(
-            &st,
-            "unknown default struct field '" + default_name + "'"
-        );
-    } else {
-        // Default field harus berupa data field, bukan function.
-        MemberInfo member = findMemberInStruct(st, default_name);
-
-        if (!member.found || !member.type || member.is_function) {
-            error(
-                &st,
-                "default field '" + default_name +
-                "' must be a data field"
-            );
+        const std::string& default_name = *st.default_field;
+        if (field_names.find(default_name) == field_names.end()) {
+            error(&st, "unknown default struct field '" + default_name + "'");
         } else {
-            // Pastikan tipe field valid.
-            if (!validateType(member.type, &st, false)) {
-                error(
-                    &st,
-                    "invalid type for default field '" + default_name + "'"
-                );
+            MemberInfo member = findMemberInStruct(st, default_name);
+            if (!member.found || !member.type || member.is_function) {
+                error(&st, "default field '" + default_name + "' must be a data field");
+            } else if (!validateType(member.type, &st, false)) {
+                error(&st, "invalid type for default field '" + default_name + "'");
             }
         }
-    }
     }
 
     if (st.ctor) analyzeConstructor(*st.ctor, current_struct_);
@@ -655,6 +632,31 @@ void SemanticAnalyzer::resolveStruct(StructDef& st) {
     if (st.dtor) analyzeDestructor(*st.dtor, current_struct_);
 
     current_struct_ = old_struct;
+}
+
+void SemanticAnalyzer::resolveInterface(InterfaceDef& iface) {
+    std::unordered_set<std::string> field_names;
+    for (auto& f : iface.fields) {
+        if (!field_names.insert(f.name).second) {
+            error(&iface, "duplicate interface field '" + f.name + "'");
+        }
+        validateType(f.type.get(), &iface, false);
+    }
+
+    std::unordered_set<std::string> method_names;
+    for (auto& m : iface.methods) {
+        if (!method_names.insert(m.name).second) {
+            error(&iface, "duplicate interface method '" + m.name + "'");
+        }
+        validateType(m.return_types.get(), &iface, true);
+        if (m.throws_type) {
+            validateType(m.throws_type.get(), &iface, false);
+        }
+        for (auto& p : m.params) {
+            validateType(p.type.get(), &iface, false);
+            if (p.init) analyzeExpr(p.init.get());
+        }
+    }
 }
 
 void SemanticAnalyzer::resolveFunction(Function& fn) {
@@ -693,9 +695,6 @@ void SemanticAnalyzer::analyzeFunctionBody(Function& fn) {
     if (fn.body) {
         analyzeStmt(*fn.body);
 
-        // A small control-flow pass is kept here instead of changing the AST.
-        // It answers only one question needed by semantic validation: can the
-        // function body reach its end normally?
         std::function<bool(const Expr*)> exprFallsThrough = [&](const Expr* expr) -> bool {
             if (!expr) return true;
             if (expr->kind != Expr::Kind::Postfix) return true;
@@ -745,8 +744,6 @@ void SemanticAnalyzer::analyzeFunctionBody(Function& fn) {
                 case Stmt::Kind::DoStmt:
                     return canFallThrough(stmt->do_stmt.body.get());
                 default:
-                    // Loops, break/continue, declarations and other statements
-                    // can conservatively fall through.
                     return true;
             }
         };
@@ -765,47 +762,6 @@ void SemanticAnalyzer::analyzeFunctionBody(Function& fn) {
     function_stack_.pop_back();
 }
 
-void SemanticAnalyzer::registerInterface(InterfaceDef& iface) {
-    const std::string iface_name = currentNamespace().empty()
-        ? qualifiedName(iface.name)
-        : currentNamespace() + "::" + qualifiedName(iface.name);
-
-    auto symbol = std::make_unique<SemanticSymbol>();
-    symbol->name = iface_name;
-    symbol->qualified_name = iface_name;
-    symbol->kind = SymbolKind::Interface;
-    symbol->declaration = &iface;
-    symbol->visibility = iface.visibility;
-    symbol->is_defined = true;
-    declareSymbol(std::move(symbol), &iface);
-}
-
-void SemanticAnalyzer::resolveInterface(InterfaceDef& iface) {
-    std::unordered_set<std::string> field_names;
-    for (auto& f : iface.fields) {
-        if (!field_names.insert(f.name).second) {
-            error(&iface, "duplicate interface field '" + f.name + "'");
-        }
-        validateType(f.type.get(), &iface, false);
-    }
-
-    std::unordered_set<std::string> method_names;
-    for (auto& m : iface.methods) {
-        if (!method_names.insert(m.name).second) {
-            error(&iface, "duplicate interface method '" + m.name + "'");
-        }
-        validateType(m.return_types.get(), &iface, true);
-        if (m.throws_type) {
-            validateType(m.throws_type.get(), &iface, false);
-        }
-        for (auto& p : m.params) {
-            validateType(p.type.get(), &iface, false);
-            if (p.init) analyzeExpr(p.init.get());
-        }
-    }
-}
-
-
 void SemanticAnalyzer::analyzeConstructor(Constructor& ctor, const std::string& owner) {
     FunctionContext ctx;
     ctx.return_type = nullptr;
@@ -821,6 +777,7 @@ void SemanticAnalyzer::analyzeConstructor(Constructor& ctor, const std::string& 
         symbol->declaration = &ctor;
         symbol->type = param.type.get();
         symbol->is_defined = true;
+        symbol->state = SymbolState::Valid;
         declareSymbol(std::move(symbol), &ctor);
         if (param.init) analyzeExpr(param.init.get());
     }
@@ -871,8 +828,9 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl& decl) {
                     error(item.init.get(), "array literal requires an array declaration type");
                 } else {
                     std::vector<int> dims;
-                    for(auto& dim : decl.type->array_dims)
-                    dims.push_back(std::stoi(dim->value));
+                    for (auto& dim : decl.type->array_dims) {
+                        dims.push_back(std::stoi(dim->value));
+                    }
                     TypeView init = analyzeArrayLiteral(item.init.get(), dims);
                     if (init.valid && !sameType(target, init)) {
                         error(item.init.get(), "array literal element type " +
@@ -904,10 +862,7 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl& decl) {
                         TypeView actual;
                         TypeView expected = view(member.type);
                         if (field.second->kind == Expr::Kind::StructInit) {
-                            actual = analyzeStructInit(
-                            field.second.get(),
-                            &expected
-                            );
+                            actual = analyzeStructInit(field.second.get(), &expected);
                         } else {
                             actual = analyzeExpr(field.second.get());
                         }
@@ -920,7 +875,14 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl& decl) {
                     error(item.init.get(), "struct initializer requires a struct type, got " + typeString(target));
                 }
             } else {
+                const bool is_explicit_move =
+                    item.init->kind == Expr::Kind::Move ||
+                    (item.init->kind == Expr::Kind::Unary && item.init->unary.op == UnaryOp::Move);
                 TypeView init = analyzeExpr(item.init.get());
+                if (init.valid && isNoCopyType(init) && !is_explicit_move) {
+                    error(item.init.get(), "cannot copy NoCopy pointer/value of type " +
+                        typeString(init) + "; use 'move' to transfer ownership");
+                }
                 if (!isAssignable(target, init) && !target.is_coroutine) {
                     error(item.init.get(), "cannot initialize '" + item.name + "' of type " +
                         typeString(target) + " with " + typeString(init));
@@ -933,43 +895,36 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl& decl) {
 void SemanticAnalyzer::analyzeArrayStream(Stmt& stmt) {
     if (!stmt.array_stream.target) return;
 
-    // 1. Validasi Target harus berupa lvalue (bisa dimodifikasi)
     if (!isLValue(stmt.array_stream.target.get())) {
         error(stmt.array_stream.target.get(), "left side of array stream '<-' must be an lvalue");
         return;
     }
 
-    // 2. Analisis tipe data target
     TypeView target_type = analyzeExpr(stmt.array_stream.target.get());
     if (!target_type.valid) return;
 
-    // Pastikan target tidak bersifat const
-    if (std::find(target_type.qualifiers.begin(), target_type.qualifiers.end(), TypeQualifier::Const) 
+    if (std::find(target_type.qualifiers.begin(), target_type.qualifiers.end(), TypeQualifier::Const)
         != target_type.qualifiers.end()) {
         error(stmt.array_stream.target.get(), "cannot stream into a const target buffer");
         return;
     }
-    
+
     bool is_array_type = target_type.is_array || !target_type.array_size.empty() || target_type.unsized_array;
-    bool is_pointer_or_ref = isPointerLike(target_type); // Memanfaatkan fungsi helper yang sudah ada di SemanticAnalyzer
+    bool is_pointer_or_ref = isPointerLike(target_type);
 
     if (!is_array_type && !is_pointer_or_ref) {
-        error(stmt.array_stream.target.get(), 
-            "target of array stream '<-' must be an array, pointer, or reference type, got '" + 
+        error(stmt.array_stream.target.get(),
+            "target of array stream '<-' must be an array, pointer, or reference type, got '" +
             typeString(target_type) + "'");
         return;
     }
 
-    // 4. Analisis setiap sumber (sources) di sisi kanan rantai `<-`
     for (auto& src : stmt.array_stream.sources) {
         if (!src) continue;
-
         TypeView src_type = analyzeExpr(src.get());
         if (!src_type.valid) continue;
-
-        // Validasi kompatibilitas tipe data
         if (!isAssignable(target_type, src_type) && !canConvert(target_type, src_type)) {
-            error(src.get(), "cannot stream value of type " + typeString(src_type) + 
+            error(src.get(), "cannot stream value of type " + typeString(src_type) +
                              " into target of type " + typeString(target_type));
         }
     }
@@ -977,7 +932,6 @@ void SemanticAnalyzer::analyzeArrayStream(Stmt& stmt) {
         symbol->state = SymbolState::Valid;
     }
 }
-
 
 void SemanticAnalyzer::analyzeSwitch(Stmt& stmt) {
     TypeView value = analyzeExpr(stmt.switch_stmt.expr.get());
@@ -1033,6 +987,7 @@ void SemanticAnalyzer::analyzeDo(Stmt& stmt) {
                 symbol->declaration = &err;
                 symbol->type = err.type.get();
                 symbol->is_defined = true;
+                symbol->state = SymbolState::Valid;
                 declareSymbol(std::move(symbol), &err);
             }
         }
@@ -1044,7 +999,6 @@ void SemanticAnalyzer::analyzeDo(Stmt& stmt) {
         }
     }
 }
-
 
 void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
     switch (stmt.kind) {
@@ -1076,7 +1030,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
             analyzeDo(stmt);
             function_stack_.back().loop_depth--;
             return;
-                case Stmt::Kind::ForIn: {
+        case Stmt::Kind::ForIn: {
             if (stmt.for_in_stmt.iterable) {
                 analyzeExpr(stmt.for_in_stmt.iterable.get());
             }
@@ -1089,6 +1043,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
                 sym->declaration = &stmt;
                 sym->type = stmt.for_in_stmt.var_type.get();
                 sym->is_defined = true;
+                sym->state = SymbolState::Valid;
                 declareSymbol(std::move(sym), &stmt);
             }
             if (stmt.for_in_stmt.where_cond) {
@@ -1103,7 +1058,6 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
             symbols_.exitScope();
             return;
         }
-
         case Stmt::Kind::Return:
             checkReturn(stmt);
             return;
@@ -1111,7 +1065,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
             if (function_stack_.back().loop_depth == 0 && function_stack_.back().switch_depth == 0)
                 error(&stmt, "'break' is not inside a loop or switch");
             return;
-        case Stmt::Kind::ArrayStream:   // <-- Tambahan di sini
+        case Stmt::Kind::ArrayStream:
             analyzeArrayStream(stmt);
             return;
         case Stmt::Kind::Continue:
@@ -1156,8 +1110,8 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::view(Type* type) const {
     out.base = qualifiedName(*type->base);
     out.valid = true;
     out.qualifiers = type->qualifiers;
-    if(type->bit_width && !type->bit_width->value.empty())
-    out.bit_width = std::stoi(type->bit_width->value);
+    if (type->bit_width && !type->bit_width->value.empty())
+        out.bit_width = std::stoi(type->bit_width->value);
     out.is_array = type->is_array;
     out.unsized_array = type->unsized_array;
     for (auto& mod : type->modifiers) {
@@ -1165,7 +1119,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::view(Type* type) const {
         if (mod.kind == TypeModifier::Kind::FuncPtr) {
             FunctionTypeView fn;
             for (auto& param : mod.func_params)
-            fn.parameters.push_back(view(param.get()));
+                fn.parameters.push_back(view(param.get()));
             if (mod.func_return) {
                 fn.return_type = mod.func_return.get();
             }
@@ -1208,42 +1162,44 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::resolveTypeView(
     if (!type.valid || type.base.empty() || owner.empty())
         return type;
 
-    // Built-in type tidak perlu di-resolve.
     if (isBuiltin(type.base))
         return type;
 
-    // Nama yang sudah qualified tidak perlu diubah.
     if (type.base.find("::") != std::string::npos)
         return type;
 
     std::string scope = owner;
-
     while (!scope.empty()) {
         const std::string candidate = scope + "::" + type.base;
-
         if (SemanticSymbol* symbol = symbols_.lookup(candidate)) {
             if (symbol->kind == SymbolKind::Struct ||
+                symbol->kind == SymbolKind::Interface ||
                 symbol->kind == SymbolKind::Enum ||
                 symbol->kind == SymbolKind::Union ||
                 symbol->kind == SymbolKind::ForwardStruct) {
-
                 type.base = symbol->qualified_name.empty()
                     ? symbol->name
                     : symbol->qualified_name;
-
                 return type;
             }
         }
-
         const size_t pos = scope.rfind("::");
-
-        if (pos == std::string::npos)
-            break;
-
+        if (pos == std::string::npos) break;
         scope.erase(pos);
     }
 
     return type;
+}
+
+bool SemanticAnalyzer::isNoCopyType(const TypeView& type) const {
+    if (!type.valid) return false;
+    const bool has_restrict_qual =
+        std::find(type.qualifiers.begin(), type.qualifiers.end(), TypeQualifier::Restrict)
+        != type.qualifiers.end();
+    const bool has_restrict_mod =
+        std::find(type.modifiers.begin(), type.modifiers.end(), TypeModifier::Kind::Restrict)
+        != type.modifiers.end();
+    return has_restrict_qual || has_restrict_mod;
 }
 
 bool SemanticAnalyzer::canConvert(const TypeView& from, const TypeView& to) const {
@@ -1254,7 +1210,6 @@ bool SemanticAnalyzer::canConvert(const TypeView& from, const TypeView& to) cons
         const std::string& t = to.base;
         if (from.bit_width == 4 && t == "nibble") return true;
         if (from.bit_width == to.bit_width) return true;
-        
         if (isSignedInteger(f) && isSignedInteger(t)) {
             return integerRank(f) <= integerRank(t);
         }
@@ -1263,95 +1218,61 @@ bool SemanticAnalyzer::canConvert(const TypeView& from, const TypeView& to) cons
         }
         if (f == "isize" && t == "int") return true;
         if (f == "usize" && t == "unint") return true;
-        if (f == "flong" && t == "float")
-            return true;
+        if (f == "flong" && t == "float") return true;
         return false;
     }
     if (sameType(from, to))
         return true;
-// Default-field conversion:
-// Struct -> tipe default field
-// Tipe default field -> Struct
-auto matchesDefaultField =
-    [this](const TypeView& wrapper,
-           const TypeView& value) -> bool {
 
-    // Default conversion hanya berlaku untuk tipe struct
-    // tanpa pointer/reference modifier.
-    if (!wrapper.valid ||
-        !value.valid ||
-        !wrapper.modifiers.empty()) {
-        return false;
+    auto matchesDefaultField = [this](const TypeView& wrapper, const TypeView& value) -> bool {
+        if (!wrapper.valid || !value.valid || !wrapper.modifiers.empty()) {
+            return false;
+        }
+        SemanticSymbol* symbol = resolveSymbol(wrapper.base);
+        if (!symbol || symbol->kind != SymbolKind::Struct)
+            return false;
+        auto* st = dynamic_cast<StructDef*>(symbol->declaration);
+        if (!st || !st->default_field)
+            return false;
+        MemberInfo member = findMemberInStruct(*st, *st->default_field);
+        if (!member.found || !member.type || member.is_function) {
+            return false;
+        }
+        TypeView field_type = resolveTypeView(view(member.type), symbol->name);
+        return sameType(field_type, value);
+    };
+
+    if (matchesDefaultField(from, to) || matchesDefaultField(to, from)) {
+        return true;
     }
 
-    SemanticSymbol* symbol = resolveSymbol(wrapper.base);
-
-    if (!symbol || symbol->kind != SymbolKind::Struct)
-        return false;
-
-    auto* st = dynamic_cast<StructDef*>(symbol->declaration);
-
-    if (!st || !st->default_field)
-        return false;
-
-    MemberInfo member =
-        findMemberInStruct(*st, *st->default_field);
-
-    if (!member.found ||
-        !member.type ||
-        member.is_function) {
-        return false;
+    for (const auto& mod : from.modifiers) {
+        if (mod == TypeModifier::Kind::FuncPtr && to.modifiers.empty()) {
+            TypeView value = from;
+            value.modifiers.clear();
+            return sameType(value, to);
+        }
     }
 
-    // Resolusi tipe field mengikuti scope pemilik struct.
-    TypeView field_type =
-        resolveTypeView(view(member.type), symbol->name);
-
-    return sameType(field_type, value);
-};
-
-// isAssignable() pada implementasi saat ini meneruskan
-// argumen lhs/rhs ke canConvert() dalam urutan yang sama.
-// Periksa kedua arah agar konversi inbound dan outbound
-// sama-sama dikenali.
-if (matchesDefaultField(from, to) ||
-    matchesDefaultField(to, from)) {
-    return true;
-}
-    for(const auto& mod : from.modifiers) {
-    if (mod == TypeModifier::Kind::FuncPtr &&
-        to.modifiers.empty()) {
-        TypeView value = from;
-        value.modifiers.clear();
-
-        return sameType(value, to);
-    }
-    }
-    // T& -> T
     if (from.modifiers.size() == 1 &&
         from.modifiers[0] == TypeModifier::Kind::Reference &&
         to.modifiers.empty()) {
-
         TypeView value = from;
         value.modifiers.clear();
-
         return sameType(value, to);
     }
 
     if (to.modifiers.size() == 1 &&
         to.modifiers[0] == TypeModifier::Kind::Reference &&
         from.modifiers.empty()) {
-
         TypeView value = from;
         value.modifiers.push_back(TypeModifier::Kind::Reference);
-
         return sameType(value, to);
     }
 
-    if (to.modifiers.size() == 1 && 
+    if (to.modifiers.size() == 1 &&
         to.modifiers[0] == TypeModifier::Kind::Reference &&
         from.modifiers.empty()) {
-
         TypeView value = to;
         value.modifiers.clear();
         return sameType(from, value);
@@ -1369,13 +1290,11 @@ bool SemanticAnalyzer::sameType(const TypeView& a, const TypeView& b) const {
     if (a.is_coroutine && b.is_coroutine) {
         const auto& af = *a.function;
         const auto& bf = *b.function;
-
         if (af.parameters.size() != bf.parameters.size())
             return false;
-
         for (size_t i = 0; i < af.parameters.size(); ++i) {
             if (!sameType(af.parameters[i], bf.parameters[i]))
-            return false;
+                return false;
         }
     }
     return true;
@@ -1387,60 +1306,53 @@ bool SemanticAnalyzer::sameType(Type* a, Type* b) const {
 
 bool SemanticAnalyzer::isBuiltin(const std::string& name) const {
     static const std::unordered_set<std::string> builtins = {
-        "char","short","unshort","int","long","unint","unlong",
-        "float","flong","bool","void",
-        "usize","isize","funcptr"
+        "char", "short", "unshort", "int", "long", "unint", "unlong",
+        "float", "flong", "bool", "void",
+        "usize", "isize", "funcptr"
     };
     return builtins.find(name) != builtins.end();
 }
 
 int SemanticAnalyzer::integerRank(const std::string& type) const {
-    if (type == "char")   return 1;
-    if (type == "short")  return 2;
-    if (type == "int")    return 3;
-    if (type == "long")   return 4;
-
+    if (type == "char") return 1;
+    if (type == "short") return 2;
+    if (type == "int") return 3;
+    if (type == "long") return 4;
     if (type == "unshort") return 2;
-    if (type == "unint")  return 3;
+    if (type == "unint") return 3;
     if (type == "unlong") return 4;
-
     return -1;
 }
 
 bool SemanticAnalyzer::isSignedInteger(const std::string& type) const {
-    return type == "char" ||
-           type == "short" ||
-           type == "int" ||
-           type == "long";
+    return type == "char" || type == "short" || type == "int" || type == "long";
 }
 
 bool SemanticAnalyzer::isUnsignedInteger(const std::string& type) const {
-    return type == "unint" ||
-           type == "unshort" ||
-           type == "unlong";
+    return type == "unint" || type == "unshort" || type == "unlong";
 }
 
 bool SemanticAnalyzer::isNumeric(const TypeView& type) const {
-    if(!type.modifiers.empty()) {
+    if (!type.modifiers.empty()) {
         TypeView value = type;
         value.modifiers.clear();
         return isNumeric(value);
     }
     if (!type.valid || !type.modifiers.empty()) return false;
     return type.base == "char" || type.base == "short" || type.base == "int" || type.base == "long" ||
-           type.base == "float" || type.base == "flong" || type.base == "unshort" || type.base == "short" || type.base == "unint" || type.base == "unlong" ||
-           type.base == "usize" || type.base == "isize";
+           type.base == "float" || type.base == "flong" || type.base == "unshort" || type.base == "unint" ||
+           type.base == "unlong" || type.base == "usize" || type.base == "isize";
 }
 
 bool SemanticAnalyzer::isIntegral(const TypeView& type) const {
-    if(!type.modifiers.empty()) {
+    if (!type.modifiers.empty()) {
         TypeView value = type;
         value.modifiers.clear();
         return isIntegral(value);
     }
     if (!type.valid || !type.modifiers.empty()) return false;
     return type.base == "char" || type.base == "short" || type.base == "int" || type.base == "long" ||
-           type.base == "unshort" || type.base == "short" || type.base == "unint" || type.base == "unlong" ||
+           type.base == "unshort" || type.base == "unint" || type.base == "unlong" ||
            type.base == "usize" || type.base == "isize";
 }
 
@@ -1466,7 +1378,8 @@ bool SemanticAnalyzer::isNone(const TypeView& type) const {
 
 bool SemanticAnalyzer::isAssignable(const TypeView& lhs, const TypeView& rhs) const {
     if (!lhs.valid || !rhs.valid) return false;
-        if (!lhs.modifiers.empty() == false && !lhs.base.empty() && !rhs.modifiers.empty()) {
+
+    if (lhs.modifiers.empty() && !lhs.base.empty() && !rhs.modifiers.empty()) {
         if (SemanticSymbol* lhs_sym = resolveSymbol(lhs.base)) {
             if (lhs_sym->kind == SymbolKind::Interface) {
                 TypeView rhs_val = rhs;
@@ -1516,17 +1429,17 @@ bool SemanticAnalyzer::validateTypeBase(const std::string& name, const Node* whe
     const size_t sep = symbol->name.rfind("::");
     if (sep != std::string::npos) {
         const std::string owner = symbol->name.substr(0, sep);
-
-        // A nested type owned by a struct must obey that
-        // struct's visibility rules.
         if (!accessAllowed(symbol->visibility, owner)) {
             error(where, "type '" + name + "' is private");
             return false;
         }
     }
-    
-    if (symbol->kind != SymbolKind::Struct && symbol->kind != SymbolKind::Enum && symbol->kind != SymbolKind::Interface &&
-        symbol->kind != SymbolKind::Union && symbol->kind != SymbolKind::ForwardStruct) {
+
+    if (symbol->kind != SymbolKind::Struct &&
+        symbol->kind != SymbolKind::Enum &&
+        symbol->kind != SymbolKind::Interface &&
+        symbol->kind != SymbolKind::Union &&
+        symbol->kind != SymbolKind::ForwardStruct) {
         error(where, "'" + name + "' is not a type");
         return false;
     }
@@ -1539,11 +1452,11 @@ bool SemanticAnalyzer::validateType(Type* type, const Node* where, bool allow_vo
         return false;
     }
 
-    if (type->base->parts.empty()) {
+    if (!type->base || type->base->parts.empty()) {
         error(where, "missing type base");
         return false;
     }
-    
+
     bool ok = validateTypeBase(qualifiedName(*type->base), where, allow_void);
     for (auto& mod : type->modifiers) {
         if (mod.kind == TypeModifier::Kind::FuncPtr) {
@@ -1587,18 +1500,26 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeLiteral(Literal* literal) {
     if (!literal) return t;
     t.valid = true;
     switch (literal->kind) {
-        std::cout << "Analyze Literal" << "\n";
         case Literal::Kind::Number: t.base = "int"; break;
         case Literal::Kind::Float: t.base = "float"; break;
         case Literal::Kind::Hex: t.base = "int"; break;
         case Literal::Kind::Binary: t.base = "int"; break;
         case Literal::Kind::Char: t.base = "char"; break;
-        case Literal::Kind::String: t.base = "char"; t.modifiers.push_back(TypeModifier::Kind::Pointer); break;
-        case Literal::Kind::RawString: t.base = "char"; t.modifiers.push_back(TypeModifier::Kind::Pointer); break;
+        case Literal::Kind::String:
+        case Literal::Kind::RawString:
+            t.base = "char";
+            t.modifiers.push_back(TypeModifier::Kind::Pointer);
+            break;
         case Literal::Kind::True:
-        case Literal::Kind::False: t.base = "bool"; break;
-        case Literal::Kind::Null: t.base = "null"; break;
-        case Literal::Kind::None: t.base = "none"; break;
+        case Literal::Kind::False:
+            t.base = "bool";
+            break;
+        case Literal::Kind::Null:
+            t.base = "null";
+            break;
+        case Literal::Kind::None:
+            t.base = "none";
+            break;
     }
     return t;
 }
@@ -1607,7 +1528,9 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
     TypeView invalid;
     if (!expr) return invalid;
     switch (expr->kind) {
-        case Expr::Kind::Literal: return analyzeLiteral(expr->literal.get());
+        case Expr::Kind::Literal:
+            return analyzeLiteral(expr->literal.get());
+
         case Expr::Kind::Try: {
             if (function_stack_.empty() || function_stack_.back().catch_depth == 0) {
                 error(expr, "'try' can only be used inside a 'do ... catch' block");
@@ -1624,7 +1547,6 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
             std::string target_name = "<expression>";
 
             if (inner->kind == Expr::Kind::Postfix && !inner->postfix.ops.empty()) {
-                // 1. Cari posisi operasi Call terakhir di dalam inner->postfix.ops
                 int call_pos = -1;
                 for (int i = static_cast<int>(inner->postfix.ops.size()) - 1; i >= 0; --i) {
                     if (inner->postfix.ops[i].kind == Expr::PostfixOp::Kind::Call) {
@@ -1634,14 +1556,11 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                 }
 
                 if (call_pos > 0) {
-                    // Kasus A: Pemanggilan method pada objek atau pointer (obj.meth(...) / nr->meth(...))
                     const auto& access_op = inner->postfix.ops[call_pos - 1];
                     if (access_op.kind == Expr::PostfixOp::Kind::MemberAccess ||
                         access_op.kind == Expr::PostfixOp::Kind::Arrow ||
                         access_op.kind == Expr::PostfixOp::Kind::SafeArrow) {
                         target_name = access_op.name;
-
-                        // Evaluasi tipe receiver tepat sebelum access_op (tanpa memindahkan kepemilikan AST)
                         TypeView owner_type = analyzeExpr(inner->postfix.base.get());
 
                         for (int i = 0; i < call_pos - 1 && owner_type.valid; ++i) {
@@ -1695,7 +1614,6 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                                     owner_type.modifiers.pop_back();
                                 }
                             }
-
                             MemberInfo m = findMember(owner_type, access_op.name);
                             if (m.found && m.is_function && m.function) {
                                 is_throwing_target = m.function->is_throws ||
@@ -1707,7 +1625,6 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                            inner->postfix.base &&
                            inner->postfix.base->kind == Expr::Kind::Ident &&
                            inner->postfix.base->ident) {
-                    // Kasus B: Pemanggilan fungsi langsung (foo(...) atau Ns::foo(...))
                     target_name = qualifiedName(*inner->postfix.base->ident);
                     if (SemanticSymbol* sym = resolveSymbol(target_name)) {
                         if (sym->function_signature) {
@@ -1730,6 +1647,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
 
         case Expr::Kind::Group:
             return expr->group.expr ? analyzeExpr(expr->group.expr.get()) : invalid;
+
         case Expr::Kind::Ident: {
             if (!expr->ident) return invalid;
             if (expr->ident->is_absolute) {
@@ -1748,7 +1666,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                         ns.erase(pos);
                     }
                 }
-                
+
                 if (!symbol) {
                     error(expr, "unknown global identifier '" + name + "'");
                     return invalid;
@@ -1771,6 +1689,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
 
                 return view(symbol->type);
             }
+
             const std::string name = qualifiedName(*expr->ident);
             if (name == "this") {
                 if (current_struct_.empty()) {
@@ -1783,6 +1702,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                 t.modifiers.push_back(TypeModifier::Kind::Reference);
                 return t;
             }
+
             SemanticSymbol* symbol = resolveSymbol(name);
             if (!symbol) {
                 error(expr, "unknown identifier '" + name + "'");
@@ -1797,14 +1717,18 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                 t.modifiers.push_back(TypeModifier::Kind::FuncPtr);
                 return t;
             }
-    
-            if (symbol->kind == SymbolKind::Struct || symbol->kind == SymbolKind::Enum ||
-                symbol->kind == SymbolKind::Union || symbol->kind == SymbolKind::Namespace) {
+
+            if (symbol->kind == SymbolKind::Struct ||
+                symbol->kind == SymbolKind::Interface ||
+                symbol->kind == SymbolKind::Enum ||
+                symbol->kind == SymbolKind::Union ||
+                symbol->kind == SymbolKind::Namespace) {
                 TypeView t;
                 t.base = symbol->qualified_name.empty() ? symbol->name : symbol->qualified_name;
                 t.valid = true;
                 return t;
             }
+
             if (symbol->kind == SymbolKind::EnumItem) {
                 auto* en = dynamic_cast<EnumDef*>(symbol->declaration);
                 if (!en) {
@@ -1818,18 +1742,15 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
                 } else {
                     t.base = qualifiedName(en->name);
                 }
-   
                 t.valid = true;
-                /*t.base = qualifiedName(en->name);
-                if (!currentNamespace().empty() && name.rfind(currentNamespace() + "::", 0) == 0)
-                    t.base = currentNamespace() + "::" + t.base;
-                t.valid = true;*/
                 return t;
             }
+
             if (symbol->state == SymbolState::Moved) {
                 error(expr, "use of moved value '" + name + "'");
                 return invalid;
             }
+
             if (!symbol->type) {
                 if (symbol->kind == SymbolKind::Function || symbol->kind == SymbolKind::ForwardFunction)
                     return {};
@@ -1838,15 +1759,46 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
             }
             return view(symbol->type);
         }
-        case Expr::Kind::Unary: return analyzeUnary(expr);
-        case Expr::Kind::Binary: return analyzeBinary(expr);
-        case Expr::Kind::Assign: return analyzeAssign(expr);
-        case Expr::Kind::Ternary: return analyzeTernary(expr);
-        case Expr::Kind::Postfix: return analyzePostfix(expr);
-        case Expr::Kind::Cast: return analyzeCast(expr);
-        case Expr::Kind::New: return analyzeNew(expr);
-        case Expr::Kind::Move:
+
+        case Expr::Kind::Unary:
             return analyzeUnary(expr);
+
+        case Expr::Kind::Binary:
+            return analyzeBinary(expr);
+
+        case Expr::Kind::Assign:
+            return analyzeAssign(expr);
+
+        case Expr::Kind::Ternary:
+            return analyzeTernary(expr);
+
+        case Expr::Kind::Postfix:
+            return analyzePostfix(expr);
+
+        case Expr::Kind::Cast:
+            return analyzeCast(expr);
+
+        case Expr::Kind::New:
+            return analyzeNew(expr);
+
+        case Expr::Kind::Move: {
+            Expr* target_expr = expr->unary.expr.get();
+            TypeView t = analyzeExpr(target_expr);
+            if (!t.valid) return invalid;
+            if (!isLValue(target_expr)) {
+                error(expr, "move requires an lvalue");
+                return invalid;
+            }
+            if (SemanticSymbol* sym = symbolForLValue(target_expr)) {
+                if (sym->state == SymbolState::Moved) {
+                    error(expr, "cannot move already-moved value '" + sym->name + "'");
+                    return invalid;
+                }
+                sym->state = SymbolState::Moved;
+            }
+            return t;
+        }
+
         case Expr::Kind::Intrinsic: {
             if (expr->intrinsic.name == "sizeof") {
                 if (!expr->intrinsic.type) {
@@ -1868,16 +1820,15 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
             if (expr->intrinsic.type) {
                 validateType(expr->intrinsic.type.get(), expr, true);
             }
-            // Validasi argumen atau tipe kembalian untuk intrinsic instruction (misal: syscall)
             if (expr->intrinsic.name == "syscall") {
                 for (auto& arg : expr->intrinsic.args) {
-                    analyzeExpr(arg.get()); // Validasi ekspresi di dalam argumen syscall
+                    analyzeExpr(arg.get());
                 }
                 if (expr->intrinsic.type) {
                     return view(expr->intrinsic.type.get());
                 }
                 TypeView ret;
-                ret.base = "int"; // syscall umumnya mengembalikan status integer (i32)
+                ret.base = "int";
                 ret.valid = true;
                 return ret;
             }
@@ -1885,10 +1836,12 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
             return invalid;
         }
 
-        case Expr::Kind::StructInit: return analyzeStructInit(expr);
+        case Expr::Kind::StructInit:
+            return analyzeStructInit(expr);
+
         case Expr::Kind::ArrayLiteral: {
             std::vector<int> dims;
-            dims.push_back(expr->array_items.size());
+            dims.push_back(static_cast<int>(expr->array_items.size()));
             return analyzeArrayLiteral(expr, dims);
         }
     }
@@ -1896,6 +1849,24 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
 }
 
 SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeUnary(Expr* expr) {
+    if (expr->unary.op == UnaryOp::Move) {
+        Expr* target_expr = expr->unary.expr.get();
+        TypeView t = analyzeExpr(target_expr);
+        if (!t.valid) return t;
+        if (!isLValue(target_expr)) {
+            error(expr, "move requires an lvalue");
+            return t;
+        }
+        if (SemanticSymbol* sym = symbolForLValue(target_expr)) {
+            if (sym->state == SymbolState::Moved) {
+                error(expr, "cannot move already-moved value '" + sym->name + "'");
+                return t;
+            }
+            sym->state = SymbolState::Moved;
+        }
+        return t;
+    }
+
     TypeView t = analyzeExpr(expr->unary.expr.get());
     if (!t.valid) return t;
     switch (expr->unary.op) {
@@ -1927,19 +1898,8 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeUnary(Expr* expr) {
             t.modifiers.push_back(TypeModifier::Kind::Pointer);
             t.valid = true;
             return t;
-        case UnaryOp::Move: {
-            SemanticSymbol* symbol = symbolForLValue(expr->unary.expr.get());
-            if (!symbol) {
-                error(expr, "move requires a named value");
-                return t;
-            }
-            if (symbol->state == SymbolState::Moved) {
-                error(expr, "cannot move already-moved value '" + symbol->name + "'");
-                return t;
-            }
-            symbol->state = SymbolState::Moved;
+        case UnaryOp::Move:
             return t;
-        }
     }
     return t;
 }
@@ -1968,7 +1928,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeBinary(Expr* expr) {
             if (!isAssignable(lhs, rhs) && !isAssignable(rhs, lhs))
                 error(expr, "comparison operands are incompatible: " + typeString(lhs) +
                     " and " + typeString(rhs));
-            return TypeView{ "bool", {}, {},nullptr,  true, false };
+            return TypeView{ "bool", {}, {}, nullptr, true, false };
         case BinaryOp::Lt:
         case BinaryOp::Lte:
         case BinaryOp::Gt:
@@ -2017,18 +1977,39 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeAssign(Expr* expr) {
         error(expr, "left side of assignment must be an lvalue");
         return {};
     }
-    TypeView lhs = analyzeExpr(expr->assign.lhs.get());
+
+    SemanticSymbol* lhs_sym = symbolForLValue(expr->assign.lhs.get());
+    TypeView lhs;
+    if (lhs_sym && lhs_sym->state == SymbolState::Moved) {
+        // Re-assigning to a moved variable restores it to a valid state after checking rhs.
+        lhs = lhs_sym->type ? view(lhs_sym->type) : TypeView{};
+    } else {
+        lhs = analyzeExpr(expr->assign.lhs.get());
+    }
+
+    const bool is_explicit_move =
+        expr->assign.rhs &&
+        (expr->assign.rhs->kind == Expr::Kind::Move ||
+         (expr->assign.rhs->kind == Expr::Kind::Unary && expr->assign.rhs->unary.op == UnaryOp::Move));
+
     TypeView rhs = analyzeExpr(expr->assign.rhs.get());
+    if (!lhs.valid || !rhs.valid) return {};
+
     if (std::find(lhs.qualifiers.begin(), lhs.qualifiers.end(), TypeQualifier::Const) != lhs.qualifiers.end()) {
         error(expr, "cannot assign to const value");
+        return {};
+    }
+    if (rhs.valid && isNoCopyType(rhs) && !is_explicit_move) {
+        error(expr->assign.rhs.get(), "cannot copy NoCopy pointer/value of type " +
+            typeString(rhs) + "; use 'move' to transfer ownership");
         return {};
     }
     if (!isAssignable(lhs, rhs)) {
         error(expr, "cannot assign " + typeString(rhs) + " to " + typeString(lhs));
         return {};
     }
-    if (auto* symbol = symbolForLValue(expr->assign.lhs.get()))
-        symbol->state = SymbolState::Valid;
+    if (lhs_sym)
+        lhs_sym->state = SymbolState::Valid;
 
     if (expr->assign.op != AssignOp::Assign) {
         if (!isNumeric(lhs) || !isNumeric(rhs))
@@ -2075,46 +2056,31 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeNew(Expr* expr) {
         error(expr, "unknown type in new expression '" + name + "'");
         return {};
     }
-    
-    // Resolve constructor for struct/class allocation.
+
     if (symbol &&
         (symbol->kind == SymbolKind::Struct ||
          symbol->kind == SymbolKind::ForwardStruct)) {
-
         auto* st = dynamic_cast<StructDef*>(symbol->declaration);
-
         if (!st) {
-            error(expr,
-                "cannot allocate incomplete type '" + name + "'");
+            error(expr, "cannot allocate incomplete type '" + name + "'");
             return {};
         }
 
         Constructor* ctor = nullptr;
-
         if (expr->new_expr.args.empty()) {
-            // Explicit default constructor.
             if (st->default_ctor) {
                 ctor = st->default_ctor.get();
-            } else if (st->ctor &&
-                       st->ctor->params.empty()) {
-                // Allow a zero-parameter constructor.
+            } else if (st->ctor && st->ctor->params.empty()) {
                 ctor = st->ctor.get();
             } else if (st->ctor) {
-                // A parameterized constructor exists, but no
-                // default constructor is available.
-                error(expr,
-                    "no default constructor available for '" +
-                    name + "'");
+                error(expr, "no default constructor available for '" + name + "'");
                 return {};
             }
-            // Otherwise, allow implicit default construction.
         } else {
             if (!st->ctor) {
-                error(expr,
-                    "no matching constructor for '" + name + "'");
+                error(expr, "no matching constructor for '" + name + "'");
                 return {};
             }
-
             ctor = st->ctor.get();
         }
 
@@ -2128,34 +2094,37 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeNew(Expr* expr) {
                 return {};
             }
 
-            for (size_t i = 0;
-                 i < expr->new_expr.args.size(); ++i) {
-
-                TypeView actual =
-                    analyzeExpr(expr->new_expr.args[i].get());
-
-                TypeView expected =
-                    view(ctor->params[i].type.get());
-
+            for (size_t i = 0; i < expr->new_expr.args.size(); ++i) {
+                const bool arg_moved =
+                    expr->new_expr.args[i]->kind == Expr::Kind::Move ||
+                    (expr->new_expr.args[i]->kind == Expr::Kind::Unary &&
+                     expr->new_expr.args[i]->unary.op == UnaryOp::Move);
+                TypeView actual = analyzeExpr(expr->new_expr.args[i].get());
+                TypeView expected = view(ctor->params[i].type.get());
+                if (actual.valid && isNoCopyType(actual) && !arg_moved) {
+                    error(expr->new_expr.args[i].get(),
+                        "cannot copy NoCopy argument " + std::to_string(i + 1) +
+                        " of type " + typeString(actual) + "; use 'move'");
+                }
                 if (!isAssignable(expected, actual)) {
                     error(expr->new_expr.args[i].get(),
-                        "constructor argument " +
-                        std::to_string(i + 1) +
+                        "constructor argument " + std::to_string(i + 1) +
                         " expects " + typeString(expected) +
                         ", got " + typeString(actual));
                 }
             }
         }
     } else {
-        // Non-struct types do not use struct constructors here.
         for (auto& arg : expr->new_expr.args) {
             analyzeExpr(arg.get());
         }
     }
+
     for (auto& dim : expr->new_expr.array_dims) {
         TypeView t = analyzeExpr(dim.get());
         requireIntegral(t, dim.get(), "array dimension");
     }
+
     TypeView out;
     out.base = name;
     out.valid = true;
@@ -2168,62 +2137,63 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeStructInit(
     TypeView* expected
 ) {
     TypeView out;
+    if (!expr) return out;
 
-    if (!expr || !expected)
-        *expected = view(expr->struct_init.type_name);
-    std::cout << expected->base << std::endl;
+    TypeView local_expected;
+    TypeView* target_expected = expected;
+    if (!target_expected) {
+        local_expected = view(expr->struct_init.type_name);
+        target_expected = &local_expected;
+    }
 
-    SemanticSymbol* type_symbol = resolveSymbol(expected->base);
-
+    SemanticSymbol* type_symbol = resolveSymbol(target_expected->base);
     auto* st = type_symbol
         ? dynamic_cast<StructDef*>(type_symbol->declaration)
         : nullptr;
 
     if (!st) {
         error(expr, "struct initializer requires a struct type, got " +
-            typeString(*expected));
+            typeString(*target_expected));
         return out;
     }
 
     std::unordered_set<std::string> initialized;
-
     for (auto& field : expr->struct_init.fields) {
         if (!field.second)
             continue;
 
         if (!field.first.has_value()) {
-            error(field.second.get(),
-                "struct initializer field is missing a name");
+            error(field.second.get(), "struct initializer field is missing a name");
             continue;
         }
 
         const std::string& name = *field.first;
-
         if (!initialized.insert(name).second) {
-            error(field.second.get(),
-                "duplicate struct initializer field '" + name + "'");
+            error(field.second.get(), "duplicate struct initializer field '" + name + "'");
             continue;
         }
 
         MemberInfo member = findMemberInStruct(*st, name);
-
         if (!member.found || !member.type || member.is_function) {
-            error(field.second.get(),
-                "unknown struct initializer field '" + name + "'");
+            error(field.second.get(), "unknown struct initializer field '" + name + "'");
             continue;
         }
 
         TypeView field_type = view(member.type);
+        const bool field_moved =
+            field.second->kind == Expr::Kind::Move ||
+            (field.second->kind == Expr::Kind::Unary && field.second->unary.op == UnaryOp::Move);
 
         TypeView actual;
-
         if (field.second->kind == Expr::Kind::StructInit) {
-            actual = analyzeStructInit(
-                field.second.get(),
-                &field_type
-            );
+            actual = analyzeStructInit(field.second.get(), &field_type);
         } else {
             actual = analyzeExpr(field.second.get());
+        }
+
+        if (actual.valid && isNoCopyType(actual) && !field_moved) {
+            error(field.second.get(), "cannot copy NoCopy value of type " +
+                typeString(actual) + " into field '" + name + "'; use 'move'");
         }
 
         if (!isAssignable(field_type, actual)) {
@@ -2234,10 +2204,9 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeStructInit(
         }
     }
 
-    out = *expected;
+    out = *target_expected;
     return out;
 }
-
 
 SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeArrayLiteral(
     Expr* expr,
@@ -2251,52 +2220,41 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeArrayLiteral(
             return;
         }
 
-        // Periksa ukuran dimensi saat ini.
         if (depth >= dims.size()) {
             error(array, "array literal has too many dimensions");
             return;
         }
 
-        if (array->array_items.size() !=
-            static_cast<size_t>(dims[depth])) {
-            error(array,
-                "array literal size is not same with declaration");
+        if (array->array_items.size() != static_cast<size_t>(dims[depth])) {
+            error(array, "array literal size is not same with declaration");
         }
 
         for (auto& item : array->array_items) {
             if (depth + 1 < dims.size()) {
-                // Masih ada dimensi berikutnya.
                 self(self, item.get(), depth + 1);
                 continue;
             }
 
-            // Dimensi terakhir harus berisi elemen, bukan
-            // array literal tambahan.
             if (item->kind == Expr::Kind::ArrayLiteral) {
-                error(item.get(),
-                    "array literal has too many dimensions");
+                error(item.get(), "array literal has too many dimensions");
                 continue;
             }
 
             TypeView t = analyzeExpr(item.get());
-
             if (!t.valid)
                 continue;
 
             if (!element_type.valid) {
                 element_type = t;
             } else if (!sameType(element_type, t)) {
-                error(item.get(),
-                    "array literal elements must have matching types");
+                error(item.get(), "array literal elements must have matching types");
             }
         }
     };
 
     checkArray(checkArray, expr, 0);
-
     return element_type;
 }
-
 
 SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMemberInStruct(
     const StructDef& st, const std::string& name) const {
@@ -2310,14 +2268,10 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMemberInStruct(
                     result.visibility = var->visibility;
                     result.is_static = var->is_static;
                     result.is_function = false;
-
                     result.array_size.clear();
-
                     for (const auto& dim : var->type->array_dims) {
                         if (dim && !dim->value.empty()) {
-                            result.array_size.push_back(
-                            std::stoi(dim->value)
-                            );
+                            result.array_size.push_back(std::stoi(dim->value));
                         }
                     }
                     return result;
@@ -2325,12 +2279,8 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMemberInStruct(
             }
         }
         if (auto* fn = dynamic_cast<Function*>(member.get())) {
-            /*std::cout << "METHOD: "
-              << qualifiedName(fn->name)
-              << " parts="
-              << fn->name->parts.size()
-              << "\n";*/
-            if (qualifiedName(fn->name) == name || (fn->name && fn->name->parts.size() == 1 && fn->name->parts[0] == name)) {
+            if (qualifiedName(fn->name) == name ||
+                (fn->name && fn->name->parts.size() == 1 && fn->name->parts[0] == name)) {
                 result.found = true;
                 result.function = fn;
                 result.visibility = fn->visibility;
@@ -2346,7 +2296,9 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMemberInStruct(
                 return result;
             }
         }
-        if (!result.found && st.base && !st.base->parts.empty()) {
+    }
+
+    if (st.base && !st.base->parts.empty()) {
         if (SemanticSymbol* base_sym = resolveSymbol(qualifiedName(*st.base))) {
             if (auto* iface = dynamic_cast<InterfaceDef*>(base_sym->declaration)) {
                 for (const auto& f : iface->fields) {
@@ -2360,8 +2312,6 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMemberInStruct(
                 }
             }
         }
-    }
-
     }
     return result;
 }
@@ -2420,46 +2370,48 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMember(
     if (auto* iface = dynamic_cast<InterfaceDef*>(s->declaration)) {
         for (const auto& f : iface->fields) {
             if (f.name == name) {
-                    result.found = true;
-                    result.type = f.type.get();
-                    result.visibility = Visibility::Public;
-                    result.is_function = false;
-                    return result;
-                }
+                result.found = true;
+                result.type = f.type.get();
+                result.visibility = Visibility::Public;
+                result.is_function = false;
+                return result;
             }
-            for (const auto& m : iface->methods) {
-                if (m.name == name) {
-                    result.found = true;
-                    result.type = m.return_types.get();
-                    result.visibility = Visibility::Public;
-                    result.is_function = true;
-
-                    static std::unordered_map<const InterfaceMethod*, std::unique_ptr<Function>> iface_fn_cache;
-                    auto& fn_ptr = iface_fn_cache[&m];
-                    if (!fn_ptr) {
-                        auto fn = std::make_unique<Function>();
-                        fn->name = std::make_unique<QualifiedName>();
-                        fn->name->parts.push_back(m.name);
-                        fn->return_types = m.return_types ? m.return_types->clone() : nullptr;
-                        fn->throws_type = m.throws_type ? m.throws_type->clone() : nullptr;
-                        fn->is_const = m.is_const;
-                        fn->is_throws = m.is_throws;
-                        for (const auto& p : m.params) {
-                            Param copy_p;
-                            copy_p.name = p.name;
-                            copy_p.type = p.type ? p.type->clone() : nullptr;
-                            copy_p.init = p.init ? p.init->clone() : nullptr;
-                            fn->params.push_back(std::move(copy_p));
-                        }
-                        fn_ptr = std::move(fn);
-                    }
-                    result.function = fn_ptr.get();
-                    return result;
-                }
-            }
-            return result;
         }
+        for (const auto& m : iface->methods) {
+            if (m.name == name) {
+                result.found = true;
+                result.type = m.return_types.get();
+                result.visibility = Visibility::Public;
+                result.is_function = true;
 
+                static std::unordered_map<const InterfaceMethod*, std::unique_ptr<Function>> iface_fn_cache;
+                auto& fn_ptr = iface_fn_cache[&m];
+                if (!fn_ptr) {
+                    auto fn = std::make_unique<Function>();
+                    fn->name = std::make_unique<QualifiedName>();
+                    fn->name->parts.push_back(m.name);
+                    fn->return_types = m.return_types
+                        ? std::make_unique<Type>(*m.return_types)
+                        : nullptr;
+                    fn->throws_type = m.throws_type
+                        ? std::make_unique<Type>(*m.throws_type)
+                        : nullptr;
+                    fn->is_const = m.is_const;
+                    fn->is_throws = m.is_throws;
+                    for (const auto& p : m.params) {
+                        Function::Param copy_p;
+                        copy_p.name = p.name;
+                        copy_p.type = p.type ? std::make_unique<Type>(*p.type) : nullptr;
+                        fn->params.push_back(std::move(copy_p));
+                    }
+                    fn_ptr = std::move(fn);
+                }
+                result.function = fn_ptr.get();
+                return result;
+            }
+        }
+        return result;
+    }
     return result;
 }
 
@@ -2486,8 +2438,17 @@ bool SemanticAnalyzer::checkFunctionCall(
     }
     bool ok = true;
     for (size_t i = 0; i < args.size(); ++i) {
+        const bool arg_moved =
+            args[i]->kind == Expr::Kind::Move ||
+            (args[i]->kind == Expr::Kind::Unary && args[i]->unary.op == UnaryOp::Move);
         TypeView actual = analyzeExpr(args[i].get());
         TypeView expected = view(sig.parameters[i]);
+        if (actual.valid && isNoCopyType(actual) && !arg_moved) {
+            error(args[i].get(), "cannot copy NoCopy argument " + std::to_string(i + 1) +
+                " of type " + typeString(actual) + " in call to '" + symbol.name +
+                "'; use 'move'");
+            ok = false;
+        }
         if (!isAssignable(expected, actual)) {
             error(args[i].get(), "argument " + std::to_string(i + 1) +
                 " of '" + symbol.name + "' expects " + typeString(expected) +
@@ -2520,22 +2481,18 @@ static std::optional<long long> getConstantIndex(const Expr* expr) {
         try {
             size_t pos = 0;
             long long value = std::stoll(expr->literal->value, &pos);
-
             if (pos != expr->literal->value.size())
                 return std::nullopt;
-
             return value;
         } catch (...) {
             return std::nullopt;
         }
     }
 
-    // Mendukung indeks negatif, misalnya nums[-1].
     if (expr->kind == Expr::Kind::Unary &&
         expr->unary.op == UnaryOp::Neg &&
         expr->unary.expr) {
         auto value = getConstantIndex(expr->unary.expr.get());
-
         if (value && *value != std::numeric_limits<long long>::min())
             return -*value;
     }
@@ -2552,9 +2509,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzePostfix(Expr* expr) {
     if (expr->postfix.base &&
         expr->postfix.base->kind == Expr::Kind::Ident &&
         expr->postfix.base->ident) {
-
-        const std::string base_name =
-        qualifiedName(*expr->postfix.base->ident);
+        const std::string base_name = qualifiedName(*expr->postfix.base->ident);
 
         if (base_name == "this") {
             current = analyzeExpr(expr->postfix.base.get());
@@ -2568,52 +2523,37 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzePostfix(Expr* expr) {
             if (pending_symbol &&
                 pending_symbol->kind != SymbolKind::Function &&
                 pending_symbol->kind != SymbolKind::ForwardFunction) {
-
                 current = view(pending_symbol->type);
 
-                
                 if (pending_symbol->kind == SymbolKind::Variable) {
-                    if (auto* decl =
-                    dynamic_cast<VarDecl*>(pending_symbol->declaration)) {
-
-                    std::string item_name = pending_symbol->name;
-                    const auto pos = item_name.rfind("::");
-
-                    if (pos != std::string::npos) {
-                        item_name = item_name.substr(pos + 2);
-                    }
-
-                    for (const auto& item : decl->items) {
-                        if (item.name != item_name) continue;
-
-                // Dimensi variabel berasal dari VarDecl::Item.
-                        current.array_size.clear();
-
-                        for (const auto& dim : decl->type->array_dims) {
-                            if (dim && !dim->value.empty()) {
-                                current.array_size.push_back(
-                                    std::stoi(dim->value)
-                                );
-                            }
+                    if (auto* decl = dynamic_cast<VarDecl*>(pending_symbol->declaration)) {
+                        std::string item_name = pending_symbol->name;
+                        const auto pos = item_name.rfind("::");
+                        if (pos != std::string::npos) {
+                            item_name = item_name.substr(pos + 2);
                         }
-
-                        break;
+                        for (const auto& item : decl->items) {
+                            if (item.name != item_name) continue;
+                            current.array_size.clear();
+                            for (const auto& dim : decl->type->array_dims) {
+                                if (dim && !dim->value.empty()) {
+                                    current.array_size.push_back(std::stoi(dim->value));
+                                }
+                            }
+                            break;
                         }
                     }
                 }
-                
 
                 if (pending_symbol->kind == SymbolKind::Struct ||
+                    pending_symbol->kind == SymbolKind::Interface ||
                     pending_symbol->kind == SymbolKind::Enum ||
                     pending_symbol->kind == SymbolKind::Union) {
-
-                    current.base =
-                        pending_symbol->qualified_name.empty()
-                            ? pending_symbol->name
-                            : pending_symbol->qualified_name;
-
+                    current.base = pending_symbol->qualified_name.empty()
+                        ? pending_symbol->name
+                        : pending_symbol->qualified_name;
                     current.valid = true;
-                 }
+                }
             }
         }
     } else {
@@ -2621,23 +2561,6 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzePostfix(Expr* expr) {
     }
 
     for (auto& op : expr->postfix.ops) {
-        /*std::cout << "POSTFIX BASE: "
-          << (expr->postfix.base && expr->postfix.base->ident
-              ? qualifiedName(*expr->postfix.base->ident)
-              : "<non-ident>")
-          << "\n";
-
-std::cout << "CURRENT VALID: "
-          << current.valid
-          << "\n";
-
-std::cout << "CURRENT BASE: "
-          << current.base
-          << "\n";
-
-std::cout << "CURRENT MODIFIERS: "
-          << current.modifiers.size()
-          << "\n";*/
         switch (op.kind) {
             case Expr::PostfixOp::Kind::MemberAccess: {
                 if (!current.valid) {
@@ -2655,10 +2578,8 @@ std::cout << "CURRENT MODIFIERS: "
                 }
 
                 const std::string member_owner = current.base;
-                
                 pending_symbol = nullptr;
                 pending_function = m.function;
-                pending_interface_method = m.interface_method;
                 pending_owner = current.base;
                 current = m.is_function ? TypeView{} : resolveTypeView(view(m.type), member_owner);
                 if (!m.is_function) {
@@ -2667,46 +2588,35 @@ std::cout << "CURRENT MODIFIERS: "
                 }
                 break;
             }
+
             case Expr::PostfixOp::Kind::Arrow: {
                 if (current.modifiers.empty() ||
                     (current.modifiers.back() != TypeModifier::Kind::Pointer &&
-                    current.modifiers.back() != TypeModifier::Kind::Reference)) {
-
+                     current.modifiers.back() != TypeModifier::Kind::Reference)) {
                     error(expr, "'" + op.name + "' requires a pointer/reference base");
                     return {};
                 }
-
                 current.modifiers.pop_back();
-
                 MemberInfo m = findMember(current, op.name);
-
                 if (!m.found) {
-                    error(expr,"type '" + typeString(current) +"' has no member '" + op.name + "'");
+                    error(expr, "type '" + typeString(current) + "' has no member '" + op.name + "'");
                     return {};
                 }
-
                 if (!accessAllowed(m.visibility, current.base)) {
-                    error(
-                    expr,
-                    "member '" + op.name + "' is private"
-                    );
+                    error(expr, "member '" + op.name + "' is private");
                     return {};
                 }
-
                 pending_symbol = nullptr;
                 pending_function = m.function;
                 pending_owner = current.base;
-
-                current = m.is_function
-                ? TypeView{}
-                : resolveTypeView(view(m.type), pending_owner);
+                current = m.is_function ? TypeView{} : resolveTypeView(view(m.type), pending_owner);
                 if (!m.is_function) {
                     current.array_size = m.array_size;
                     current.is_array = !current.array_size.empty();
                 }
-
                 break;
             }
+
             case Expr::PostfixOp::Kind::SafeArrow: {
                 if (current.modifiers.empty() ||
                     (current.modifiers.back() != TypeModifier::Kind::Pointer &&
@@ -2734,161 +2644,90 @@ std::cout << "CURRENT MODIFIERS: "
                 }
                 break;
             }
+
             case Expr::PostfixOp::Kind::Call: {
                 TypeView ret;
                 SemanticSymbol* call_symbol = pending_symbol;
 
-    // Constructor call: Point(...)
-    if (call_symbol &&
-        (call_symbol->kind == SymbolKind::Struct ||
-         call_symbol->kind == SymbolKind::ForwardStruct)) {
+                if (call_symbol &&
+                    (call_symbol->kind == SymbolKind::Struct ||
+                     call_symbol->kind == SymbolKind::ForwardStruct)) {
+                    auto* st = dynamic_cast<StructDef*>(call_symbol->declaration);
+                    if (!st) {
+                        error(expr, "cannot construct incomplete type '" + call_symbol->name + "'");
+                        return {};
+                    }
 
-        auto* st = dynamic_cast<StructDef*>(
-            call_symbol->declaration
-        );
+                    Constructor* ctor = nullptr;
+                    if (op.args.empty() && st->default_ctor) {
+                        ctor = st->default_ctor.get();
+                    } else if (st->ctor) {
+                        ctor = st->ctor.get();
+                    }
 
-        // Forward declaration belum tentu memiliki definisi.
-        if (!st) {
-            error(expr, "cannot construct incomplete type '" +
-                call_symbol->name + "'");
-            return {};
-        }
+                    if (!ctor) {
+                        if (!op.args.empty()) {
+                            error(expr, "no matching constructor for type '" + call_symbol->name + "'");
+                            return {};
+                        }
+                    } else {
+                        if (ctor->params.size() != op.args.size()) {
+                            error(expr,
+                                "constructor for '" + call_symbol->name +
+                                "' expects " + std::to_string(ctor->params.size()) +
+                                " argument(s), got " + std::to_string(op.args.size()));
+                            return {};
+                        }
 
-        Constructor* ctor = nullptr;
+                        bool valid_args = true;
+                        for (size_t i = 0; i < op.args.size(); ++i) {
+                            const bool arg_moved =
+                                op.args[i]->kind == Expr::Kind::Move ||
+                                (op.args[i]->kind == Expr::Kind::Unary &&
+                                 op.args[i]->unary.op == UnaryOp::Move);
+                            TypeView actual = analyzeExpr(op.args[i].get());
+                            TypeView expected = view(ctor->params[i].type.get());
+                            if (actual.valid && isNoCopyType(actual) && !arg_moved) {
+                                error(op.args[i].get(),
+                                    "cannot copy NoCopy argument " + std::to_string(i + 1) +
+                                    " of type " + typeString(actual) + "; use 'move'");
+                                valid_args = false;
+                            }
+                            if (!isAssignable(expected, actual)) {
+                                error(op.args[i].get(),
+                                    "constructor argument " + std::to_string(i + 1) +
+                                    " expects " + typeString(expected) +
+                                    ", got " + typeString(actual));
+                                valid_args = false;
+                            }
+                        }
+                        if (!valid_args)
+                            return {};
+                    }
 
-        // Constructor default diprioritaskan untuk Point().
-        if (op.args.empty() && st->default_ctor) {
-            ctor = st->default_ctor.get();
-        } else if (st->ctor) {
-            ctor = st->ctor.get();
-        }
-
-        // Tidak ada constructor eksplisit.
-        if (!ctor) {
-            if (!op.args.empty()) {
-                error(expr,
-                    "no matching constructor for type '" +
-                    call_symbol->name + "'");
-                return {};
-            }
-
-            // Kebijakan: izinkan default construction implisit.
-        } else {
-            // Validasi jumlah dan tipe argumen.
-            if (ctor->params.size() != op.args.size()) {
-                error(expr,
-                    "constructor for '" + call_symbol->name +
-                    "' expects " +
-                    std::to_string(ctor->params.size()) +
-                    " argument(s), got " +
-                    std::to_string(op.args.size()));
-                return {};
-            }
-
-            bool valid_args = true;
-
-            for (size_t i = 0; i < op.args.size(); ++i) {
-                TypeView actual =
-                    analyzeExpr(op.args[i].get());
-
-                TypeView expected =
-                    view(ctor->params[i].type.get());
-
-                if (!isAssignable(expected, actual)) {
-                    error(op.args[i].get(),
-                        "constructor argument " +
-                        std::to_string(i + 1) +
-                        " expects " + typeString(expected) +
-                        ", got " + typeString(actual));
-
-                    valid_args = false;
+                    ret.base = call_symbol->qualified_name.empty()
+                        ? call_symbol->name
+                        : call_symbol->qualified_name;
+                    ret.valid = true;
+                    current = ret;
+                    pending_symbol = nullptr;
+                    pending_function = nullptr;
+                    pending_owner.clear();
+                    break;
                 }
-            }
-
-            if (!valid_args)
-                return {};
-        }
-
-        // Constructor call menghasilkan tipe objeknya.
-        ret.base = call_symbol->qualified_name.empty()
-            ? call_symbol->name
-            : call_symbol->qualified_name;
-
-        ret.valid = true;
-
-        current = ret;
-        pending_symbol = nullptr;
-        pending_function = nullptr;
-        pending_owner.clear();
-
-        break;
-    }
-
-    // Lanjutkan kode Call lama di sini:
-    // pemanggilan fungsi, method, function pointer, dan coroutine.
 
                 if (expr->postfix.base &&
                     expr->postfix.base->kind == Expr::Kind::Ident &&
                     expr->postfix.base->ident) {
-
-                    const std::string name =
-                    qualifiedName(*expr->postfix.base->ident);
-  
+                    const std::string name = qualifiedName(*expr->postfix.base->ident);
                     SemanticSymbol* resolved = resolveSymbol(name);
-
                     if (resolved &&
-                    (resolved->kind == SymbolKind::Function ||
-                    resolved->kind == SymbolKind::ForwardFunction)) {
+                        (resolved->kind == SymbolKind::Function ||
+                         resolved->kind == SymbolKind::ForwardFunction)) {
                         call_symbol = resolved;
                     }
                 }
-                /*std::cout
-    << "CALL BASE KIND: "
-    << static_cast<int>(expr->postfix.base->kind)
-    << "\n";
-                std::cout
-    << "PENDING FUNCTION: "
-    << (pending_function ? "YES" : "NO")
-    << " owner=" << pending_owner
-    << "\n";
-                std::cout
-    << "CALL: pending_function="
-    << (pending_function ? "YES" : "NO")
-    << " pending_symbol="
-    << (pending_symbol ? "YES" : "NO")
-    << "\n";*/
 
-    /*std::cerr << "\n=== CALL DEBUG ===\n";
-
-if (expr->postfix.base &&
-    expr->postfix.base->kind == Expr::Kind::Ident &&
-    expr->postfix.base->ident) {
-    std::cerr << "base = "
-              << qualifiedName(*expr->postfix.base->ident)
-              << '\n';
-}
-
-std::cerr << "pending_symbol = "
-          << (pending_symbol ? pending_symbol->name : "<null>")
-          << '\n';
-
-if (pending_symbol) {
-    std::cerr << "symbol_kind = "
-              << static_cast<int>(pending_symbol->kind)
-              << '\n';
-    std::cerr << "is_extern = "
-              << pending_symbol->is_extern
-              << '\n';
-    std::cerr << "has_signature = "
-              << static_cast<bool>(
-                     pending_symbol->function_signature)
-              << '\n';
-}
-
-std::cerr << "pending_function = "
-          << (pending_function ? "YES" : "NO")
-          << '\n';
-std::cerr << "==================\n";*/
                 if (pending_function) {
                     SemanticSymbol callable;
                     callable.name = pending_owner + "::" +
@@ -2901,7 +2740,6 @@ std::cerr << "==================\n";*/
                     callable.function_signature->is_const = pending_function->is_const;
                     callable.function_signature->is_noreturn = pending_function->is_noreturn;
                     callable.function_signature->is_throws = pending_function->is_throws;
-    
                     for (auto& p : pending_function->params)
                         if (p.type) callable.function_signature->parameters.push_back(p.type.get());
                     checkFunctionCall(callable, op.args, expr, ret);
@@ -2910,10 +2748,6 @@ std::cerr << "==================\n";*/
                             call_symbol->kind == SymbolKind::ForwardFunction)) {
                     checkFunctionCall(*call_symbol, op.args, expr, ret);
                 } else if (pending_symbol && pending_symbol->type) {
-                    // Function-pointer variables/parameters carry their full
-                    // signature in TypeModifier::FuncPtr. The existing TypeView
-                    // intentionally keeps only modifier kinds, so inspect the
-                    // original Type here rather than changing the public AST.
                     const Type* fn_type = pending_symbol->type;
                     const TypeModifier* fn_mod = nullptr;
                     for (auto it = fn_type->modifiers.rbegin(); it != fn_type->modifiers.rend(); ++it) {
@@ -2934,10 +2768,21 @@ std::cerr << "==================\n";*/
                     }
                     bool ok = true;
                     for (size_t i = 0; i < op.args.size(); ++i) {
+                        const bool arg_moved =
+                            op.args[i]->kind == Expr::Kind::Move ||
+                            (op.args[i]->kind == Expr::Kind::Unary &&
+                             op.args[i]->unary.op == UnaryOp::Move);
                         TypeView actual = analyzeExpr(op.args[i].get());
                         TypeView expected = view(fn_mod->func_params[i].get());
+                        if (actual.valid && isNoCopyType(actual) && !arg_moved) {
+                            error(op.args[i].get(),
+                                "cannot copy NoCopy argument " + std::to_string(i + 1) +
+                                " of type " + typeString(actual) + "; use 'move'");
+                            ok = false;
+                        }
                         if (!isAssignable(expected, actual)) {
-                            error(op.args[i].get(), "argument " + std::to_string(i + 1) +
+                            error(op.args[i].get(),
+                                "argument " + std::to_string(i + 1) +
                                 " of function pointer expects " + typeString(expected) +
                                 ", got " + typeString(actual));
                             ok = false;
@@ -2949,17 +2794,11 @@ std::cerr << "==================\n";*/
                         ok = false;
                     }
                     if (!ok) return {};
-                
-}
-
-            else {
+                } else {
                     error(expr, "expression is not callable");
                     return {};
                 }
-        
-                /*ret.function->return_type = pending_function->return_types.get();
-                ret.function->throws_type = pending_function->throws_type.get();
-                ret.function->is_coroutine = pending_function->is_coroutine;*/
+
                 ret = resolveTypeView(ret, pending_owner);
                 current = ret;
                 pending_symbol = nullptr;
@@ -2967,18 +2806,16 @@ std::cerr << "==================\n";*/
                 pending_owner.clear();
                 break;
             }
-            
+
             case Expr::PostfixOp::Kind::Index: {
                 TypeView idx = analyzeExpr(op.index.get());
-
                 if (!idx.valid)
-                return {};
+                    return {};
                 requireIntegral(idx, op.index.get(), "index expression");
 
                 if (!current.array_size.empty()) {
                     auto index = getConstantIndex(op.index.get());
                     const int size = current.array_size.front();
-
                     if (index && (*index < 0 || *index >= size)) {
                         error(expr, "array index out of bounds");
                         return {};
@@ -2989,25 +2826,22 @@ std::cerr << "==================\n";*/
                     }
                     break;
                 }
-            if (current.unsized_array || current.is_array) {
-                // Unsized array tetap menghasilkan tipe elemen dasarnya saat di-index
-                current.is_array = false;
-                break;
-            }
 
-            // Pointer/reference indexing.
-            if (!current.modifiers.empty() &&
-                (current.modifiers.back() == TypeModifier::Kind::Pointer ||
-                 current.modifiers.back() == TypeModifier::Kind::Reference)) {
-                current.modifiers.pop_back();
-                break;
-            }
+                if (current.unsized_array || current.is_array) {
+                    current.is_array = false;
+                    break;
+                }
 
-            error(expr,
-                "indexing requires an array, pointer, or reference");
-            return {};
-        }
-            
+                if (!current.modifiers.empty() &&
+                    (current.modifiers.back() == TypeModifier::Kind::Pointer ||
+                     current.modifiers.back() == TypeModifier::Kind::Reference)) {
+                    current.modifiers.pop_back();
+                    break;
+                }
+
+                error(expr, "indexing requires an array, pointer, or reference");
+                return {};
+            }
         }
     }
     return current;
@@ -3045,6 +2879,12 @@ bool SemanticAnalyzer::checkReturn(Stmt& stmt) {
     }
     TypeView expected = view(function_stack_.back().return_type);
     TypeView actual;
+    const bool ret_moved =
+        stmt.return_values &&
+        (stmt.return_values->kind == Expr::Kind::Move ||
+         (stmt.return_values->kind == Expr::Kind::Unary &&
+          stmt.return_values->unary.op == UnaryOp::Move));
+
     if (stmt.return_values) actual = analyzeExpr(stmt.return_values.get());
     if (isVoid(expected)) {
         if (stmt.return_values)
@@ -3053,6 +2893,11 @@ bool SemanticAnalyzer::checkReturn(Stmt& stmt) {
     }
     if (!stmt.return_values) {
         error(&stmt, "non-void function must return a value");
+        return false;
+    }
+    if (actual.valid && isNoCopyType(actual) && !ret_moved) {
+        error(stmt.return_values.get(), "cannot copy NoCopy return value of type " +
+            typeString(actual) + "; use 'move'");
         return false;
     }
     if (!isAssignable(expected, actual)) {
@@ -3090,9 +2935,6 @@ bool SemanticAnalyzer::checkDrop(Stmt& stmt) {
             error(&stmt, "cannot drop moved value '" + s->name + "'");
             return false;
         }
-        // SymbolState currently has Valid/Moved only. Reuse Moved as the
-        // invalid-after-drop state so later use/move is rejected without
-        // changing semantic_symbol.cpp/.hpp.
         s->state = SymbolState::Moved;
     }
     return true;
@@ -3118,9 +2960,5 @@ bool SemanticAnalyzer::checkJump(Stmt& stmt) {
         error(&stmt, "empty jump target");
         return false;
     }
-    /*if (!symbols_.lookup(stmt.jump_target)) {
-        error(&stmt, "unknown jump target '" + stmt.jump_target + "'");
-        return false;
-    }*/
     return true;
 }
