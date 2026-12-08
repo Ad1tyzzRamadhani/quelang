@@ -62,6 +62,8 @@ private:
     std::unordered_map<std::string, InterfaceMeta> interfaces_;
     std::unordered_map<std::string, std::string> struct_parent_iface_; // mangledStruct -> mangledIface
     std::unordered_map<std::string, std::string> var_interface_types_;  // varName -> mangledIface
+    std::unordered_set<std::string> emitted_iface_support_;
+
     std::vector<NamespaceContext> ns_stack_;
     std::unordered_set<std::string> ns_vars_;
     std::unordered_map<std::string, std::unordered_set<std::string>> ns_all_symbols_;
@@ -1678,6 +1680,252 @@ void lowerForInStmt(Stmt* stmt) {
             }
         }
     }
+
+bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
+    if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
+        return false;
+    }
+    if (!assignExpr->assign.lhs || assignExpr->assign.lhs->kind != Expr::Kind::Ident ||
+        !assignExpr->assign.lhs->ident || assignExpr->assign.lhs->ident->parts.empty()) {
+        return false;
+    }
+
+    const std::string& varName = assignExpr->assign.lhs->ident->parts.back();
+    auto it = var_interface_types_.find(varName);
+    if (it == var_interface_types_.end()) return false;
+
+    const std::string& ifaceName = it->second;
+    std::string rhsStruct = inferExprStructType(assignExpr->assign.rhs.get());
+    if (rhsStruct.empty()) return false;
+
+    std::string resolvedStruct = resolveKnownStructName(rhsStruct);
+    if (!resolvedStruct.empty()) rhsStruct = resolvedStruct;
+
+    // 1. obj.data = <rhs>
+    auto setData = std::make_unique<Expr>();
+    setData->kind = Expr::Kind::Assign;
+    setData->assign.op = AssignOp::Assign;
+
+    auto lhsData = std::make_unique<Expr>();
+    lhsData->kind = Expr::Kind::Postfix;
+    lhsData->postfix.base = makeIdentExpr(varName, false);
+    Expr::PostfixOp dataOp;
+    dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    dataOp.name = "data";
+    lhsData->postfix.ops.push_back(std::move(dataOp));
+
+    setData->assign.lhs = std::move(lhsData);
+    setData->assign.rhs = cloneExpr(assignExpr->assign.rhs.get());
+
+    auto stData = std::make_unique<Stmt>();
+    stData->kind = Stmt::Kind::ExprStmt;
+    stData->expr_stmt = std::move(setData);
+    outStmts.push_back(std::move(stData));
+
+    // 2. obj.vtable = &<Struct>_<Iface>_vtable
+    auto setVtable = std::make_unique<Expr>();
+    setVtable->kind = Expr::Kind::Assign;
+    setVtable->assign.op = AssignOp::Assign;
+
+    auto lhsVt = std::make_unique<Expr>();
+    lhsVt->kind = Expr::Kind::Postfix;
+    lhsVt->postfix.base = makeIdentExpr(varName, false);
+    Expr::PostfixOp vtOp;
+    vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    vtOp.name = "vtable";
+    lhsVt->postfix.ops.push_back(std::move(vtOp));
+
+    auto vtRef = std::make_unique<Expr>();
+    vtRef->kind = Expr::Kind::Unary;
+    vtRef->unary.op = UnaryOp::Ref;
+    vtRef->unary.expr = makeIdentExpr(rhsStruct + "_" + ifaceName + "_vtable", false);
+
+    setVtable->assign.lhs = std::move(lhsVt);
+    setVtable->assign.rhs = std::move(vtRef);
+
+    auto stVt = std::make_unique<Stmt>();
+    stVt->kind = Stmt::Kind::ExprStmt;
+    stVt->expr_stmt = std::move(setVtable);
+    outStmts.push_back(std::move(stVt));
+
+    return true;
+}
+
+bool tryLowerInterfaceMethodCall(Expr* postfixExpr) {
+    if (!postfixExpr || postfixExpr->kind != Expr::Kind::Postfix) return false;
+    if (!postfixExpr->postfix.base || postfixExpr->postfix.base->kind != Expr::Kind::Ident ||
+        !postfixExpr->postfix.base->ident || postfixExpr->postfix.base->ident->parts.empty()) {
+        return false;
+    }
+    if (postfixExpr->postfix.ops.size() < 2) return false;
+
+    const std::string& varName = postfixExpr->postfix.base->ident->parts.back();
+    auto it = var_interface_types_.find(varName);
+    if (it == var_interface_types_.end()) return false;
+
+    const std::string& ifaceName = it->second;
+    const auto& memOp = postfixExpr->postfix.ops[0];
+    auto& callOp = postfixExpr->postfix.ops[1];
+
+    if (memOp.kind != Expr::PostfixOp::Kind::MemberAccess || callOp.kind != Expr::PostfixOp::Kind::Call) {
+        return false;
+    }
+
+    // Argumen pertama selalu data pointer (`obj.data`)
+    auto dataAccess = std::make_unique<Expr>();
+    dataAccess->kind = Expr::Kind::Postfix;
+    dataAccess->postfix.base = makeIdentExpr(varName, false);
+    Expr::PostfixOp dataOp;
+    dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    dataOp.name = "data";
+    dataAccess->postfix.ops.push_back(std::move(dataOp));
+
+    std::vector<std::unique_ptr<Expr>> newArgs;
+    newArgs.push_back(std::move(dataAccess));
+    for (auto& a : callOp.args) {
+        newArgs.push_back(std::move(a));
+    }
+
+    // Akses vtable: ((<Iface>_VTable*)obj.vtable)-><methodName>
+    auto vtAccess = std::make_unique<Expr>();
+    vtAccess->kind = Expr::Kind::Postfix;
+    vtAccess->postfix.base = makeIdentExpr(varName, false);
+    Expr::PostfixOp vtOp;
+    vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    vtOp.name = "vtable";
+    vtAccess->postfix.ops.push_back(std::move(vtOp));
+
+    auto vtCast = std::make_unique<Expr>();
+    vtCast->kind = Expr::Kind::Cast;
+    vtCast->cast.base = std::move(vtAccess);
+
+    auto vtPtrType = makeNamedValueType(ifaceName + "_VTable");
+    TypeModifier pMod;
+    pMod.kind = TypeModifier::Kind::Pointer;
+    vtPtrType->modifiers.push_back(std::move(pMod));
+    vtCast->cast.target = std::move(vtPtrType);
+
+    auto fnPtrAccess = std::make_unique<Expr>();
+    fnPtrAccess->kind = Expr::Kind::Postfix;
+    fnPtrAccess->postfix.base = std::move(vtCast);
+    Expr::PostfixOp arrowOp;
+    arrowOp.kind = Expr::PostfixOp::Kind::Arrow;
+    arrowOp.name = memOp.name;
+    fnPtrAccess->postfix.ops.push_back(std::move(arrowOp));
+    lowerArrowInPostfix(fnPtrAccess.get());
+
+    // Bangun ekspresi call baru
+    auto newCall = std::make_unique<Expr>();
+    newCall->kind = Expr::Kind::Postfix;
+    newCall->postfix.base = std::move(fnPtrAccess);
+
+    Expr::PostfixOp finalCallOp;
+    finalCallOp.kind = Expr::PostfixOp::Kind::Call;
+    finalCallOp.args = std::move(newArgs);
+    newCall->postfix.ops.push_back(std::move(finalCallOp));
+
+    if (postfixExpr->postfix.ops.size() == 2) {
+        *postfixExpr = std::move(*newCall);
+    } else {
+        postfixExpr->postfix.base = std::move(newCall);
+        postfixExpr->postfix.ops.erase(postfixExpr->postfix.ops.begin(), postfixExpr->postfix.ops.begin() + 2);
+    }
+
+    return true;
+}
+
+
+std::unique_ptr<Type> makePtrType() const {
+    auto t = std::make_unique<Type>();
+    t->base = std::make_unique<QualifiedName>();
+    t->base->parts = {"ptr"};
+    return t;
+}
+
+std::unique_ptr<Type> makeNamedValueType(const std::string& typeName) const {
+    auto t = std::make_unique<Type>();
+    t->base = std::make_unique<QualifiedName>();
+    t->base->parts = {typeName};
+    return t;
+}
+
+void emitInterfaceSupportDecls(const InterfaceMeta& meta, std::vector<std::unique_ptr<Node>>& outDecls) {
+    if (!emitted_iface_support_.insert(meta.name).second) return;
+
+    // 1. <Iface>__FatPtr { ptr data; ptr vtable; }
+    auto fatSt = std::make_unique<StructDef>();
+    fatSt->visibility = Visibility::Public;
+    fatSt->name = std::make_unique<QualifiedName>();
+    fatSt->name->parts = {meta.name + "__FatPtr"};
+
+    auto addFieldToStruct = [&](StructDef* target, const std::string& fieldName, std::unique_ptr<Type> fType) {
+        VarDecl vd;
+        vd.visibility = Visibility::Public;
+        vd.type = std::move(fType);
+        VarDecl::Item item;
+        item.name = fieldName;
+        vd.items.push_back(std::move(item));
+        target->members.push_back(std::make_unique<VarDecl>(std::move(vd)));
+    };
+
+    addFieldToStruct(fatSt.get(), "data", makePtrType());
+    addFieldToStruct(fatSt.get(), "vtable", makePtrType());
+    struct_fields_[meta.name + "__FatPtr"] = {
+        {"data", "ptr", true, 1},
+        {"vtable", "ptr", true, 1}
+    };
+    outDecls.push_back(std::move(fatSt));
+
+    // 2. <Iface>_VTable { ptr method1; ptr method2; ... }
+    auto vtSt = std::make_unique<StructDef>();
+    vtSt->visibility = Visibility::Public;
+    vtSt->name = std::make_unique<QualifiedName>();
+    vtSt->name->parts = {meta.name + "_VTable"};
+
+    std::vector<StructFieldMeta> vtFieldMeta;
+    for (const auto& m : meta.methods) {
+        addFieldToStruct(vtSt.get(), m.name, makePtrType());
+        vtFieldMeta.push_back({m.name, "ptr", true, 1});
+    }
+    struct_fields_[meta.name + "_VTable"] = std::move(vtFieldMeta);
+    outDecls.push_back(std::move(vtSt));
+}
+
+void emitStructVtableInstance(
+    const std::string& mangledStructName,
+    const std::string& ifaceName,
+    std::vector<std::unique_ptr<Node>>& outDecls
+) {
+    auto it = interfaces_.find(ifaceName);
+    if (it == interfaces_.end()) return;
+
+    emitInterfaceSupportDecls(it->second, outDecls);
+
+    auto initExpr = std::make_unique<Expr>();
+    initExpr->kind = Expr::Kind::StructInit;
+    initExpr->struct_init.type_name = makeNamedValueType(ifaceName + "_VTable");
+
+    for (const auto& m : it->second.methods) {
+        auto fnAddr = std::make_unique<Expr>();
+        fnAddr->kind = Expr::Kind::Unary;
+        fnAddr->unary.op = UnaryOp::Ref;
+        fnAddr->unary.expr = makeIdentExpr(mangledStructName + "_" + m.name, false);
+
+        initExpr->struct_init.fields.push_back({m.name, std::move(fnAddr)});
+    }
+
+    VarDecl vtVar;
+    vtVar.visibility = Visibility::Public;
+    vtVar.type = makeNamedValueType(ifaceName + "_VTable");
+
+    VarDecl::Item item;
+    item.name = mangledStructName + "_" + ifaceName + "_vtable";
+    item.init = std::move(initExpr);
+    vtVar.items.push_back(std::move(item));
+
+    outDecls.push_back(std::make_unique<VarDecl>(std::move(vtVar)));
+}
+
 
 
     void collectNamespaceSymbols(NamespaceDecl* ns, const std::string& fullPrefix) {
