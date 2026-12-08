@@ -2433,7 +2433,27 @@ SemanticAnalyzer::MemberInfo SemanticAnalyzer::findMember(
                     result.type = m.return_types.get();
                     result.visibility = Visibility::Public;
                     result.is_function = true;
-                    result.interface_method = &m;
+
+                    static std::unordered_map<const InterfaceMethod*, std::unique_ptr<Function>> iface_fn_cache;
+                    auto& fn_ptr = iface_fn_cache[&m];
+                    if (!fn_ptr) {
+                        auto fn = std::make_unique<Function>();
+                        fn->name = std::make_unique<QualifiedName>();
+                        fn->name->parts.push_back(m.name);
+                        fn->return_types = m.return_types ? m.return_types->clone() : nullptr;
+                        fn->throws_type = m.throws_type ? m.throws_type->clone() : nullptr;
+                        fn->is_const = m.is_const;
+                        fn->is_throws = m.is_throws;
+                        for (const auto& p : m.params) {
+                            Param copy_p;
+                            copy_p.name = p.name;
+                            copy_p.type = p.type ? p.type->clone() : nullptr;
+                            copy_p.init = p.init ? p.init->clone() : nullptr;
+                            fn->params.push_back(std::move(copy_p));
+                        }
+                        fn_ptr = std::move(fn);
+                    }
+                    result.function = fn_ptr.get();
                     return result;
                 }
             }
@@ -2929,26 +2949,7 @@ std::cerr << "==================\n";*/
                         ok = false;
                     }
                     if (!ok) return {};
-                } else if (pending_interface_method) {
-    if (pending_interface_method->params.size() != op.args.size()) {
-        error(expr, "method '" + pending_interface_method->name + "' expects " +
-            std::to_string(pending_interface_method->params.size()) +
-            " argument(s), got " + std::to_string(op.args.size()));
-        return {};
-    }
-    bool ok = true;
-    for (size_t i = 0; i < op.args.size(); ++i) {
-        TypeView actual = analyzeExpr(op.args[i].get());
-        TypeView expected = view(pending_interface_method->params[i].type.get());
-        if (!isAssignable(expected, actual)) {
-            error(op.args[i].get(), "argument " + std::to_string(i + 1) +
-                " of '" + pending_interface_method->name + "' expects " +
-                typeString(expected) + ", got " + typeString(actual));
-            ok = false;
-        }
-    }
-    if (!ok) return {};
-    ret = view(pending_interface_method->return_types.get());
+                
 }
 
             else {
