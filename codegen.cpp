@@ -1391,6 +1391,19 @@ void emitGlobalVar(VarDecl* varDecl) {
                         return loadRes;
                     }
 
+                    if (globalTypes_.find(varName) != globalTypes_.end()) {
+    std::string addrRes = freshTemp();
+    out_ << "    " << addrRes << " = global addr @" << varName << "\n";
+    std::string gType = globalTypes_[varName];
+    if (gType.rfind("[", 0) == 0 || structDefinitions_.count(gType) > 0) {
+        return addrRes;
+    }
+    std::string loadRes = freshTemp();
+    out_ << "    " << loadRes << " = load " << gType << " " << addrRes << "\n";
+    return loadRes;
+}
+
+
                     if (!expr->ident->parts.empty()) {
                         std::string varName = expr->ident->parts.back();
                         std::string varReg, varType;
