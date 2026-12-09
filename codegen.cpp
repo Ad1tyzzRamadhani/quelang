@@ -2060,7 +2060,7 @@ void emitGlobalVar(VarDecl* varDecl) {
 
     currentReg = callRes;
     currentType = retType;
-}
+
 
                     /*if (op.kind == Expr::PostfixOp::Kind::Call) {
                         bool isMethodCall = (i > 0) && (
