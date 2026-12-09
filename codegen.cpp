@@ -63,6 +63,7 @@ private:
     std::vector<std::unordered_map<std::string, std::string>> scopeTypes_;
     std::unordered_map<std::string, std::string> paramElementTypes_;
     std::unordered_map<std::string, std::string> symbolElementTypes_;
+    std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
 
     std::ostringstream out_;
     int tempCounter_ = 0;
@@ -738,6 +739,55 @@ private:
         out_ << ")\n";
     }
 
+    void emitGlobalInitializer(const std::string& globalName, Expr* initExpr) {
+    if (!initExpr) return;
+
+    std::string gType = globalTypes_.count(globalName) ? globalTypes_[globalName] : "i32";
+    std::string gAddr = freshTemp();
+    out_ << "    " << gAddr << " = global addr @" << globalName << "\n";
+
+    if (initExpr->kind == Expr::Kind::StructInit) {
+        std::string structName = resolveStructTypeName(gType);
+        if (structName.empty()) structName = gType;
+
+        int fieldIdx = 0;
+        for (const auto& fieldPair : initExpr->struct_init.fields) {
+            std::string fieldType = "ptr";
+            if (structDefinitions_.count(structName)) {
+                for (const auto& f : structDefinitions_[structName].fields) {
+                    if (f.name == fieldPair.first || f.index == fieldIdx) {
+                        fieldType = f.type;
+                        break;
+                    }
+                }
+            }
+
+            std::string valRes = "0";
+            Expr* valExpr = unwrapGroup(fieldPair.second.get());
+            if (valExpr && valExpr->kind == Expr::Kind::Unary && valExpr->unary.op == UnaryOp::Ref &&
+                valExpr->unary.expr && valExpr->unary.expr->kind == Expr::Kind::Ident &&
+                valExpr->unary.expr->ident && !valExpr->unary.expr->ident->parts.empty()) {
+                std::string targetFn = valExpr->unary.expr->ident->parts.back();
+                std::string fnAddr = freshTemp();
+                out_ << "    " << fnAddr << " = global addr @" << targetFn << "\n";
+                valRes = fnAddr;
+            } else {
+                valRes = emitExpr(fieldPair.second.get());
+            }
+
+            std::string fAddr = freshTemp();
+            out_ << "    " << fAddr << " = field addr " << structName << ", " << gAddr << ", " << fieldIdx << "\n";
+            out_ << "    store " << fieldType << " " << valRes << ", " << fAddr << "\n";
+            fieldIdx++;
+        }
+        return;
+    }
+
+    std::string valRes = emitExpr(initExpr);
+    out_ << "    store " << gType << " " << valRes << ", " << gAddr << "\n";
+}
+
+
     void emitFunction(Function* func) {
         std::string retType = emitType(func->return_types.get());
         std::string name = qualifyName(func->name.get(), "AnonymousFunction");
@@ -771,7 +821,11 @@ private:
         }
         out_ << ")\n";
         out_ << "entry:\n";
-
+        if (name == "main" && !pendingGlobalInits_.empty()) {
+            for (const auto& pair : pendingGlobalInits_) {
+                emitGlobalInitializer(pair.first, pair.second);
+            }
+        }
         for (const auto& p : func->params) {
             bool is_const = false;
             for (auto& kind : p.type->qualifiers) {
@@ -900,6 +954,9 @@ void emitGlobalVar(VarDecl* varDecl) {
         std::string litStr;
         if (item.init && tryFormatGlobalLiteral(item.init.get(), litStr)) {
             initStr = " = " + litStr;
+        } else if (item.init) {
+            // Simpan untuk di-emit saat entry fungsi (misal @main) jika bukan literal sederhana
+            pendingGlobalInits_.push_back({item.name, item.init.get()});
         }
 
         std::string prefix = is_const ? "constant " : "global ";
