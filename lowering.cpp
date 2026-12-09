@@ -1702,7 +1702,7 @@ private:
         auto vtRef = std::make_unique<Expr>();
         vtRef->kind = Expr::Kind::Unary;
         vtRef->unary.op = UnaryOp::Ref;
-        vtRef->unary.expr = makeIdentExpr(rhsStruct + "_" + ifaceName + "_vtable", false);
+        vtRef->unary.expr = makeIdentExpr(rhsStruct + "_" + ifaceName + "_vtable", true);
 
         setVtable->assign.lhs = std::move(lhsVt);
         setVtable->assign.rhs = std::move(vtRef);
