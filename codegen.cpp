@@ -2043,8 +2043,6 @@ void emitGlobalVar(VarDecl* varDecl) {
     std::string retType = "i32";
     if (isDirectCall) {
         retType = functionReturnTypes_[baseName];
-    } else if (!lastFieldName_.empty() && methodReturnTypes_.count(lastFieldName_)) {
-        retType = methodReturnTypes_[lastFieldName_];
     }
 
     std::string callRes = freshTemp();
