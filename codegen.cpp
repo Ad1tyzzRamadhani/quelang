@@ -2024,6 +2024,45 @@ void emitGlobalVar(VarDecl* varDecl) {
                     const Expr::PostfixOp* nextOp = hasNextOp ? &expr->postfix.ops[i + 1] : nullptr;
 
                     if (op.kind == Expr::PostfixOp::Kind::Call) {
+    std::vector<std::string> argVals;
+    for (size_t a = 0; a < op.args.size(); ++a) {
+        argVals.push_back(emitExpr(op.args[a].get()));
+    }
+
+    bool isDirectCall = (i == 0) && !baseName.empty() &&
+                        (functionReturnTypes_.find(baseName) != functionReturnTypes_.end());
+
+    std::string retType = "i32";
+    if (isDirectCall) {
+        retType = functionReturnTypes_[baseName];
+    }
+
+    std::string callRes = freshTemp();
+    if (isDirectCall) {
+        if (retType != "void") {
+            out_ << "    " << callRes << " = call " << retType << " @" << baseName << "(";
+        } else {
+            out_ << "    call " << retType << " @" << baseName << "(";
+        }
+    } else {
+        if (retType != "void") {
+            out_ << "    " << callRes << " = call.indirect " << retType << " " << currentReg << "(";
+        } else {
+            out_ << "    call.indirect " << retType << " " << currentReg << "(";
+        }
+    }
+
+    for (size_t a = 0; a < argVals.size(); ++a) {
+        out_ << argVals[a];
+        if (a + 1 < argVals.size()) out_ << ", ";
+    }
+    out_ << ")\n";
+
+    currentReg = callRes;
+    currentType = retType;
+}
+
+                    /*if (op.kind == Expr::PostfixOp::Kind::Call) {
                         bool isMethodCall = (i > 0) && (
                             expr->postfix.ops[i - 1].kind == Expr::PostfixOp::Kind::MemberAccess ||
                             expr->postfix.ops[i - 1].kind == Expr::PostfixOp::Kind::Arrow ||
@@ -2034,15 +2073,15 @@ void emitGlobalVar(VarDecl* varDecl) {
                         if (isMethodCall) {
                             argVals.push_back(currentReg);
                         }
-                        /*for (const auto& arg : op.args) {
-                            argVals.push_back(emitExpr(arg.get()));
-                        }*/
+                        //for (const auto& arg : op.args) {
+                            //argVars.push_back(emitExpr(arg.get()));
+                    //}
                         
                         for (size_t a = 0; a < op.args.size(); ++a) {
                             std::string emittedArg = emitExpr(op.args[a].get());
                             /*std::cerr << "    [ARG " << a << "] kind="
                                       << (op.args[a] ? static_cast<int>(op.args[a]->kind) : -1)
-                                      << " -> '" << emittedArg << "'\n";*/
+                                      << " -> '" << emittedArg << "'\n";
                             argVals.push_back(emittedArg);
                         }
 
@@ -2069,7 +2108,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                         }
                         out_ << ")\n";
                         currentReg = callRes;
-                        currentType = retType;
+                        currentType = retType; */
                     } else if (op.kind == Expr::PostfixOp::Kind::Index) {
                         std::string indexVal = emitExpr(op.index.get());
                         std::string elemType = getIndexElemType(baseName, currentType);
