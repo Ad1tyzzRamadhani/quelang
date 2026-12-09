@@ -288,7 +288,13 @@ private:
             return getExprType(expr->unary.expr.get());
         }
 
-        if (expr->kind == Expr::Kind::Cast && expr->cast.target) {
+                if (expr->kind == Expr::Kind::Cast && expr->cast.target) {
+            if (expr->cast.target->base && !expr->cast.target->base->parts.empty()) {
+                std::string targetName = expr->cast.target->base->parts.back();
+                if (structDefinitions_.count(targetName)) {
+                    return targetName;
+                }
+            }
             return getElementType(expr->cast.target.get());
         }
 
@@ -318,19 +324,18 @@ private:
             }
         }
 
-        if (ptrCount > 0) {
-            // Jika pointer berlapis (misal T** / char**), hasil indexing-nya adalah ptr
+                if (ptrCount > 0) {
             if (ptrCount > 1) return "ptr";
-            
-            // Jika pointer tunggal (misal char* s), ambil tipe dasarnya
+
             if (type->base && !type->base->parts.empty()) {
                 std::string name = type->base->parts.back();
                 if (name == "char") return "i8";
                 if (name == "int") return "i32";
                 if (name == "short") return "i16";
                 if (name == "long") return "i64";
+                if (structDefinitions_.count(name)) return name;
             }
-            return "i8"; // Default aman untuk char*
+            return "i8";
         }
 
         if (type->base && !type->base->parts.empty()) {
@@ -1923,6 +1928,9 @@ void emitGlobalVar(VarDecl* varDecl) {
                 switch (expr->unary.op) {
                     case UnaryOp::Deref: {
                         std::string loadType = getPointeeType(expr->unary.expr.get());
+                        if (structDefinitions_.count(loadType)) {
+                            return operandVal;
+                        }
                         out_ << "    " << res << " = load " << loadType << " " << operandVal << "\n";
                         return res;
                     }
@@ -2035,6 +2043,8 @@ void emitGlobalVar(VarDecl* varDecl) {
     std::string retType = "i32";
     if (isDirectCall) {
         retType = functionReturnTypes_[baseName];
+    } else if (!lastFieldName_.empty() && methodReturnTypes_.count(lastFieldName_)) {
+        retType = methodReturnTypes_[lastFieldName_];
     }
 
     std::string callRes = freshTemp();
