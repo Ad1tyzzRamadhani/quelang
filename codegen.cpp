@@ -768,9 +768,7 @@ private:
                 valExpr->unary.expr && valExpr->unary.expr->kind == Expr::Kind::Ident &&
                 valExpr->unary.expr->ident && !valExpr->unary.expr->ident->parts.empty()) {
                 std::string targetFn = valExpr->unary.expr->ident->parts.back();
-                std::string fnAddr = freshTemp();
-                out_ << "    " << fnAddr << " = global addr @" << targetFn << "\n";
-                valRes = fnAddr;
+                valRes = "@" + targetFn;
             } else {
                 valRes = emitExpr(fieldPair.second.get());
             }
