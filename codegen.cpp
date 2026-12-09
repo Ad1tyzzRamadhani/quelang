@@ -1391,7 +1391,13 @@ void emitGlobalVar(VarDecl* varDecl) {
                         return loadRes;
                     }
 
-                    if (globalTypes_.find(varName) != globalTypes_.end()) {
+                    if (!expr->ident->parts.empty()) {
+                        std::string varName = expr->ident->parts.back();
+                        std::string varReg, varType;
+                        if (paramTypes_.find(varName) != paramTypes_.end()) {
+                            return "%" + varName;
+                        }
+                        if (globalTypes_.find(varName) != globalTypes_.end()) {
     std::string addrRes = freshTemp();
     out_ << "    " << addrRes << " = global addr @" << varName << "\n";
     std::string gType = globalTypes_[varName];
@@ -1403,13 +1409,6 @@ void emitGlobalVar(VarDecl* varDecl) {
     return loadRes;
 }
 
-
-                    if (!expr->ident->parts.empty()) {
-                        std::string varName = expr->ident->parts.back();
-                        std::string varReg, varType;
-                        if (paramTypes_.find(varName) != paramTypes_.end()) {
-                            return "%" + varName;
-                        }
                         if (lookupVar(varName, varReg, varType)) {
                             if (varType == "ptr") {
                                 std::string ptrVal = freshTemp();
