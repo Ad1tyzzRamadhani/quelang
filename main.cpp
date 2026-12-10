@@ -18,6 +18,12 @@
 #include "semantic.hpp"
 #include "semantic.cpp"
 #include "lowering/lowering_engine.hpp"
+#include "lowering/lowering_context.cpp"
+#include "lowering/phase1_name_and_type.cpp"
+#include "lowering/phase2_oop_and_interface.cpp"
+#include "lowering/phase3_memory_and_sugar.cpp"
+#include "lowering/phase4_exception.cpp"
+#include "lowering/lowering_engine.cpp"
 #include "codegen.cpp"
 
 namespace fs = std::filesystem;
