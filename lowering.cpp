@@ -9,6 +9,7 @@
 class LoweringEngine {
 private:
     Type* current_return_type = nullptr;
+    std::string current_func_name_;
     std::unordered_set<std::string> throwing_functions;
     int err_var_counter = 0;
     int coalesce_counter = 0;
@@ -833,6 +834,7 @@ private:
         std::string mangledMethodName = mangledStructName + "_" + rawMethodName;
         mfn->name->parts = {mangledMethodName};
         mfn->name->is_absolute = false;
+        recordFunctionInterfaceMetadata(mangledMethodName, mfn);
 
         if (mfn->is_throws) {
             throwing_functions.insert(mangledMethodName);
@@ -2831,6 +2833,9 @@ private:
                 resolveExprNs(p.init.get());
                 local_scopes_.back().insert(p.name);
             }
+            if (fn->name && !fn->name->parts.empty()) {
+                recordFunctionInterfaceMetadata(fn->name->parts.back(), fn);
+            }
             if (fn->body) resolveStmtNs(fn->body.get());
             local_scopes_.clear();
         } else if (auto st = dynamic_cast<StructDef*>(node)) {
@@ -3205,10 +3210,14 @@ void LoweringEngine::lowerFunction(Function* func) {
     }
 
     current_return_type = func->return_types.get();
+    std::string prevFuncName = current_func_name_;
+    current_func_name_ = (func->name && !func->name->parts.empty()) ? func->name->parts.back() : "";
 
     if (func->body) {
         lowerStmt(func->body.get());
     }
+
+    current_func_name_ = prevFuncName;
 
     if (was_throws) {
         func->is_throws = false;
