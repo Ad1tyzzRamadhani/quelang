@@ -1141,7 +1141,7 @@ void SemanticAnalyzer::analyzeStmt(Stmt& stmt) {
     }
 }
 
-SemanticAnalyzer::TypeView SemanticAnalyzer::view(Type* type) const {
+/*SemanticAnalyzer::TypeView SemanticAnalyzer::view(Type* type) const {
     TypeView out;
     if (!type || !type->base) return out;
     out.base = qualifiedName(*type->base);
@@ -1164,7 +1164,39 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::view(Type* type) const {
         }
     }
     return out;
+}*/
+
+SemanticAnalyzer::TypeView SemanticAnalyzer::view(Type* type) const {
+    TypeView out;
+    if (!type || !type->base) return out;
+    out.base = qualifiedName(*type->base);
+    out.valid = true;
+    out.qualifiers = type->qualifiers;
+    if (type->bit_width && !type->bit_width->value.empty())
+        out.bit_width = std::stoi(type->bit_width->value);
+    out.is_array = type->is_array;
+    out.unsized_array = type->unsized_array;
+    for (const auto& dim : type->array_dims) {
+        if (dim && !dim->value.empty()) {
+            out.array_size.push_back(std::stoi(dim->value));
+            out.is_array = true;
+        }
+    }
+    for (auto& mod : type->modifiers) {
+        out.modifiers.push_back(mod.kind);
+        if (mod.kind == TypeModifier::Kind::FuncPtr) {
+            FunctionTypeView fn;
+            for (auto& param : mod.func_params)
+                fn.parameters.push_back(view(param.get()));
+            if (mod.func_return) {
+                fn.return_type = mod.func_return.get();
+            }
+            out.function = std::move(&fn);
+        }
+    }
+    return out;
 }
+
 
 SemanticAnalyzer::TypeView SemanticAnalyzer::view(const std::unique_ptr<Type>& type) const {
     return view(type.get());
@@ -1408,7 +1440,7 @@ bool SemanticAnalyzer::isNone(const TypeView& type) const {
     return type.valid && type.base == "none";
 }
 
-bool SemanticAnalyzer::isAssignable(const TypeView& lhs, const TypeView& rhs) const {
+/*bool SemanticAnalyzer::isAssignable(const TypeView& lhs, const TypeView& rhs) const {
     if (!lhs.valid || !rhs.valid) return false;
 
     if (lhs.modifiers.empty() && !lhs.base.empty() && !rhs.modifiers.empty()) {
@@ -1437,7 +1469,64 @@ bool SemanticAnalyzer::isAssignable(const TypeView& lhs, const TypeView& rhs) co
     }
     if ((isNone(rhs) || (rhs.valid && rhs.base == "null")) && isPointerLike(lhs)) return true;
     return false;
+}*/
+
+bool SemanticAnalyzer::isAssignable(const TypeView& lhs, const TypeView& rhs) const {
+    if (!lhs.valid || !rhs.valid) return false;
+
+    auto implementsInterface = [this](const std::string& struct_name, const SemanticSymbol* iface_sym) -> bool {
+        if (!iface_sym || iface_sym->kind != SymbolKind::Interface) return false;
+        SemanticSymbol* st_sym = resolveSymbol(struct_name);
+        if (!st_sym) return false;
+        auto* st = dynamic_cast<StructDef*>(st_sym->declaration);
+        if (!st || !st->base || st->base->parts.empty()) return false;
+        return resolveSymbol(qualifiedName(*st->base)) == iface_sym;
+    };
+
+    // Kasus 1: Interface nilai (misal `BaseInterface b` atau parameter `void f(BaseInterface b)`)
+    // menerima pointer ke struct implementor (`Derived*`) atau nilai struct implementor (`Derived`).
+    if (lhs.modifiers.empty() && !lhs.base.empty()) {
+        if (SemanticSymbol* lhs_sym = resolveSymbol(lhs.base)) {
+            if (lhs_sym->kind == SymbolKind::Interface) {
+                if (rhs.modifiers.size() == 1 && rhs.modifiers.back() == TypeModifier::Kind::Pointer) {
+                    if (implementsInterface(rhs.base, lhs_sym)) return true;
+                }
+                if (rhs.modifiers.empty()) {
+                    if (implementsInterface(rhs.base, lhs_sym)) return true;
+                }
+            }
+        }
+    }
+
+    // Kasus 2: Interface pointer (`BaseInterface* pb` atau parameter `void f(BaseInterface* pb)`)
+    // menerima pointer ke struct implementor (`Derived*`) atau pointer-ke-pointer (`Derived**`).
+    if (lhs.modifiers.size() == 1 && lhs.modifiers.back() == TypeModifier::Kind::Pointer && !lhs.base.empty()) {
+        if (SemanticSymbol* lhs_sym = resolveSymbol(lhs.base)) {
+            if (lhs_sym->kind == SymbolKind::Interface) {
+                if (rhs.modifiers.size() == 1 && rhs.modifiers.back() == TypeModifier::Kind::Pointer &&
+                    implementsInterface(rhs.base, lhs_sym)) {
+                    return true;
+                }
+                if (rhs.modifiers.size() == 2 &&
+                    rhs.modifiers[0] == TypeModifier::Kind::Pointer &&
+                    rhs.modifiers[1] == TypeModifier::Kind::Pointer &&
+                    implementsInterface(rhs.base, lhs_sym)) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (canConvert(lhs, rhs)) return true;
+    if (sameType(lhs, rhs)) return true;
+    if (lhs.modifiers.size() == 1 && lhs.modifiers.back() == TypeModifier::Kind::Pointer &&
+        rhs.modifiers.empty() && lhs.base == rhs.base) {
+        return true;
+    }
+    if ((isNone(rhs) || (rhs.valid && rhs.base == "null")) && isPointerLike(lhs)) return true;
+    return false;
 }
+
 
 bool SemanticAnalyzer::validateTypeBase(const std::string& name, const Node* where, bool allow_void) {
     if (name.empty()) {
