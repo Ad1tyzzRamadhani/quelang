@@ -17,7 +17,7 @@
 #include "semantic_symbol.cpp"
 #include "semantic.hpp"
 #include "semantic.cpp"
-#include "lowering/lowering_engine.cpp"
+#include "lowering/lowering_engine.hpp"
 #include "codegen.cpp"
 
 namespace fs = std::filesystem;
