@@ -26,6 +26,228 @@ private:
         std::unordered_set<std::string> symbols;
     };
 
+    struct FuncParamIfaceInfo {
+        std::string ifaceName;
+        bool isPtr = false;
+    };
+
+    std::unordered_map<std::string, std::vector<FuncParamIfaceInfo>> func_param_ifaces_;
+    std::unordered_map<std::string, FuncParamIfaceInfo> func_return_iface_types_;
+    int iface_tmp_counter_ = 0;
+
+    std::string nextIfaceTmpName(const std::string& prefix = "__iface_tmp_") {
+        return prefix + std::to_string(iface_tmp_counter_++);
+    }
+
+    FuncParamIfaceInfo classifyInterfaceType(const Type* t) const {
+        FuncParamIfaceInfo info;
+        if (!t || !t->base || t->base->parts.empty()) return info;
+
+        std::string joined;
+        for (size_t i = 0; i < t->base->parts.size(); ++i) {
+            if (i > 0) joined += "_";
+            joined += t->base->parts[i];
+        }
+
+        std::string ifaceName;
+        if (!isInterfaceTypeName(joined, ifaceName)) {
+            if (!isInterfaceTypeName(t->base->parts.back(), ifaceName)) {
+                return info;
+            }
+        }
+
+        info.ifaceName = ifaceName;
+        info.isPtr = isPointerLikeType(t);
+        return info;
+    }
+
+    void recordFunctionInterfaceMetadata(const std::string& fnName, Function* fn) {
+        if (!fn || fnName.empty()) return;
+
+        std::vector<FuncParamIfaceInfo> paramIfaces;
+        for (const auto& p : fn->params) {
+            paramIfaces.push_back(classifyInterfaceType(p.type.get()));
+        }
+        func_param_ifaces_[fnName] = std::move(paramIfaces);
+
+        FuncParamIfaceInfo retInfo = classifyInterfaceType(fn->return_types.get());
+        if (!retInfo.ifaceName.empty()) {
+            func_return_iface_types_[fnName] = retInfo;
+        }
+    }
+
+    std::unique_ptr<Stmt> buildFatPtrTempAndAssignStmts(
+        const std::string& tmpName,
+        const std::string& ifaceName,
+        const std::string& implStruct,
+        std::unique_ptr<Expr> rawImplExpr
+    ) const {
+        auto blk = std::make_unique<Stmt>();
+        blk->kind = Stmt::Kind::Block;
+
+        // 1. Bentuk__FatPtr __iface_tmp_N;
+        VarDecl decl;
+        decl.type = makeNamedValueType(ifaceName + "__FatPtr");
+        VarDecl::Item item;
+        item.name = tmpName;
+        decl.items.push_back(std::move(item));
+
+        auto declStmt = std::make_unique<Stmt>();
+        declStmt->kind = Stmt::Kind::VarDecl;
+        declStmt->var_decl = std::move(decl);
+        blk->block.stmts.push_back(std::move(declStmt));
+
+        // Pastikan pointer ke implementor
+        std::unique_ptr<Expr> dataPtr = std::move(rawImplExpr);
+        if (!isExprAlreadyPointer(dataPtr.get())) {
+            auto refExpr = std::make_unique<Expr>();
+            refExpr->kind = Expr::Kind::Unary;
+            refExpr->unary.op = UnaryOp::Ref;
+            refExpr->unary.expr = std::move(dataPtr);
+            dataPtr = std::move(refExpr);
+        }
+
+        // 2. __iface_tmp_N.data = <dataPtr>
+        auto setData = std::make_unique<Expr>();
+        setData->kind = Expr::Kind::Assign;
+        setData->assign.op = AssignOp::Assign;
+
+        auto lhsData = std::make_unique<Expr>();
+        lhsData->kind = Expr::Kind::Postfix;
+        lhsData->postfix.base = makeIdentExpr(tmpName, false);
+        Expr::PostfixOp dataOp;
+        dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        dataOp.name = "data";
+        lhsData->postfix.ops.push_back(std::move(dataOp));
+
+        setData->assign.lhs = std::move(lhsData);
+        setData->assign.rhs = std::move(dataPtr);
+
+        auto stData = std::make_unique<Stmt>();
+        stData->kind = Stmt::Kind::ExprStmt;
+        stData->expr_stmt = std::move(setData);
+        blk->block.stmts.push_back(std::move(stData));
+
+        // 3. __iface_tmp_N.vtable = &<Struct>_<Iface>_vtable
+        auto setVt = std::make_unique<Expr>();
+        setVt->kind = Expr::Kind::Assign;
+        setVt->assign.op = AssignOp::Assign;
+
+        auto lhsVt = std::make_unique<Expr>();
+        lhsVt->kind = Expr::Kind::Postfix;
+        lhsVt->postfix.base = makeIdentExpr(tmpName, false);
+        Expr::PostfixOp vtOp;
+        vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        vtOp.name = "vtable";
+        lhsVt->postfix.ops.push_back(std::move(vtOp));
+
+        auto vtRef = std::make_unique<Expr>();
+        vtRef->kind = Expr::Kind::Unary;
+        vtRef->unary.op = UnaryOp::Ref;
+        vtRef->unary.expr = makeIdentExpr(implStruct + "_" + ifaceName + "_vtable", true);
+
+        setVt->assign.lhs = std::move(lhsVt);
+        setVt->assign.rhs = std::move(vtRef);
+
+        auto stVt = std::make_unique<Stmt>();
+        stVt->kind = Stmt::Kind::ExprStmt;
+        stVt->expr_stmt = std::move(setVt);
+        blk->block.stmts.push_back(std::move(stVt));
+
+        return blk;
+    }
+
+    void collectAndLowerInterfaceCallArgs(Expr* expr, std::vector<std::unique_ptr<Stmt>>& prefixStmts) {
+        if (!expr) return;
+
+        switch (expr->kind) {
+            case Expr::Kind::Unary:
+            case Expr::Kind::Move:
+                collectAndLowerInterfaceCallArgs(expr->unary.expr.get(), prefixStmts);
+                break;
+            case Expr::Kind::Try:
+                collectAndLowerInterfaceCallArgs(expr->try_expr.expr.get(), prefixStmts);
+                break;
+            case Expr::Kind::Group:
+                collectAndLowerInterfaceCallArgs(expr->group.expr.get(), prefixStmts);
+                break;
+            case Expr::Kind::Cast:
+                collectAndLowerInterfaceCallArgs(expr->cast.base.get(), prefixStmts);
+                break;
+            case Expr::Kind::Binary:
+                collectAndLowerInterfaceCallArgs(expr->binary.lhs.get(), prefixStmts);
+                collectAndLowerInterfaceCallArgs(expr->binary.rhs.get(), prefixStmts);
+                break;
+            case Expr::Kind::Assign:
+                collectAndLowerInterfaceCallArgs(expr->assign.lhs.get(), prefixStmts);
+                collectAndLowerInterfaceCallArgs(expr->assign.rhs.get(), prefixStmts);
+                break;
+            case Expr::Kind::Ternary:
+                collectAndLowerInterfaceCallArgs(expr->ternary.cond.get(), prefixStmts);
+                collectAndLowerInterfaceCallArgs(expr->ternary.then_expr.get(), prefixStmts);
+                collectAndLowerInterfaceCallArgs(expr->ternary.else_expr.get(), prefixStmts);
+                break;
+            case Expr::Kind::Postfix: {
+                collectAndLowerInterfaceCallArgs(expr->postfix.base.get(), prefixStmts);
+
+                std::string fnName;
+                if (expr->postfix.base &&
+                    expr->postfix.base->kind == Expr::Kind::Ident &&
+                    expr->postfix.base->ident &&
+                    !expr->postfix.base->ident->parts.empty()) {
+                    fnName = expr->postfix.base->ident->parts.back();
+                }
+
+                for (auto& op : expr->postfix.ops) {
+                    if (op.index) collectAndLowerInterfaceCallArgs(op.index.get(), prefixStmts);
+
+                    if (op.kind == Expr::PostfixOp::Kind::Call) {
+                        auto it = func_param_ifaces_.find(fnName);
+                        for (size_t i = 0; i < op.args.size(); ++i) {
+                            collectAndLowerInterfaceCallArgs(op.args[i].get(), prefixStmts);
+                            if (it == func_param_ifaces_.end() || i >= it->second.size()) continue;
+
+                            const auto& pInfo = it->second[i];
+                            if (pInfo.ifaceName.empty()) continue;
+
+                            std::string argStruct = inferExprStructType(op.args[i].get());
+                            if (argStruct.empty() ||
+                                argStruct == pInfo.ifaceName + "__FatPtr" ||
+                                argStruct == pInfo.ifaceName + "_VTable") {
+                                continue;
+                            }
+
+                            std::string resolvedSt = resolveKnownStructName(argStruct);
+                            if (!resolvedSt.empty()) argStruct = resolvedSt;
+
+                            std::string tmpName = nextIfaceTmpName();
+                            auto tmpBlock = buildFatPtrTempAndAssignStmts(
+                                tmpName,
+                                pInfo.ifaceName,
+                                argStruct,
+                                std::move(op.args[i])
+                            );
+                            for (auto& s : tmpBlock->block.stmts) {
+                                prefixStmts.push_back(std::move(s));
+                            }
+
+                            op.args[i] = pInfo.isPtr
+                                ? makeRefExpr(tmpName)
+                                : makeIdentExpr(tmpName, false);
+                        }
+                    } else {
+                        for (auto& a : op.args) {
+                            collectAndLowerInterfaceCallArgs(a.get(), prefixStmts);
+                        }
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
     struct StructFieldMeta {
         std::string name;
         std::string mangledType;
@@ -464,6 +686,13 @@ private:
             return inferExprStructType(expr->unary.expr.get());
         }
 
+        if (expr->kind == Expr::Kind::Cast && expr->cast.target &&
+            expr->cast.target->base && !expr->cast.target->base->parts.empty()) {
+            const std::string& tName = expr->cast.target->base->parts.back();
+            std::string known = resolveKnownStructName(tName);
+            return known.empty() ? tName : known;
+        }
+
         if (expr->kind == Expr::Kind::StructInit && expr->struct_init.type_name &&
             expr->struct_init.type_name->base && !expr->struct_init.type_name->base->parts.empty()) {
             std::string joined;
@@ -521,6 +750,12 @@ private:
         if (expr->kind == Expr::Kind::Group && expr->group.expr) {
             return isExprAlreadyPointer(expr->group.expr.get());
         }
+        if (expr->kind == Expr::Kind::New) {
+            return true;
+        }
+        if (expr->kind == Expr::Kind::Cast && expr->cast.target) {
+            return isPointerLikeType(expr->cast.target.get());
+        }
         if (expr->kind == Expr::Kind::Unary && expr->unary.op == UnaryOp::Ref) {
             return true;
         }
@@ -531,6 +766,7 @@ private:
         }
         return false;
     }
+
 
     std::unique_ptr<Expr> makeReceiverPointerExpr(const Expr* receiver) const {
         auto cloned = cloneExpr(receiver);
@@ -2986,31 +3222,79 @@ void LoweringEngine::lowerStmt(Stmt* stmt) {
 
     switch (stmt->kind) {
         case Stmt::Kind::ExprStmt: {
-            std::vector<std::unique_ptr<Stmt>> ifaceAssignStmts;
-            if (tryLowerInterfaceAssign(stmt->expr_stmt.get(), ifaceAssignStmts)) {
-                auto blk = std::make_unique<Stmt>();
-                blk->kind = Stmt::Kind::Block;
-                for (auto& s : ifaceAssignStmts) {
-                    blk->block.stmts.push_back(std::move(s));
-                }
-                *stmt = std::move(*blk);
-                break;
-            }
-            lowerExpr(stmt->expr_stmt.get());
-            std::vector<std::unique_ptr<Stmt>> prefix;
-            collectAndLowerCoalesceInExpr(stmt->expr_stmt.get(), prefix);
-            if (!prefix.empty()) {
-                auto blk = std::make_unique<Stmt>();
-                blk->kind = Stmt::Kind::Block;
-                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
-                auto selfCopy = std::make_unique<Stmt>();
-                selfCopy->kind = Stmt::Kind::ExprStmt;
-                selfCopy->expr_stmt = std::move(stmt->expr_stmt);
-                blk->block.stmts.push_back(std::move(selfCopy));
-                *stmt = std::move(*blk);
-            }
-            break;
+    std::vector<std::unique_ptr<Stmt>> ifaceAssignStmts;
+    if (tryLowerInterfaceAssign(stmt->expr_stmt.get(), ifaceAssignStmts)) {
+        auto blk = std::make_unique<Stmt>();
+        blk->kind = Stmt::Kind::Block;
+        for (auto& s : ifaceAssignStmts) {
+            blk->block.stmts.push_back(std::move(s));
         }
+        *stmt = std::move(*blk);
+        break;
+    }
+    lowerExpr(stmt->expr_stmt.get());
+    std::vector<std::unique_ptr<Stmt>> prefix;
+    collectAndLowerInterfaceCallArgs(stmt->expr_stmt.get(), prefix);
+    collectAndLowerCoalesceInExpr(stmt->expr_stmt.get(), prefix);
+    if (!prefix.empty()) {
+        auto blk = std::make_unique<Stmt>();
+        blk->kind = Stmt::Kind::Block;
+        for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+        auto selfCopy = std::make_unique<Stmt>();
+        selfCopy->kind = Stmt::Kind::ExprStmt;
+        selfCopy->expr_stmt = std::move(stmt->expr_stmt);
+        blk->block.stmts.push_back(std::move(selfCopy));
+        *stmt = std::move(*blk);
+    }
+    break;
+}
+
+case Stmt::Kind::Return: {
+    lowerExpr(stmt->return_values.get());
+    std::vector<std::unique_ptr<Stmt>> prefix;
+    collectAndLowerInterfaceCallArgs(stmt->return_values.get(), prefix);
+    collectAndLowerCoalesceInExpr(stmt->return_values.get(), prefix);
+
+    auto retIt = func_return_iface_types_.find(current_func_name_);
+    if (stmt->return_values && retIt != func_return_iface_types_.end() && !retIt->second.ifaceName.empty()) {
+        const auto& rInfo = retIt->second;
+        std::string retStruct = inferExprStructType(stmt->return_values.get());
+        if (!retStruct.empty() &&
+            retStruct != rInfo.ifaceName + "__FatPtr" &&
+            retStruct != rInfo.ifaceName + "_VTable") {
+            std::string resolvedSt = resolveKnownStructName(retStruct);
+            if (!resolvedSt.empty()) retStruct = resolvedSt;
+
+            std::string tmpName = nextIfaceTmpName("__iface_ret_");
+            auto tmpBlock = buildFatPtrTempAndAssignStmts(
+                tmpName,
+                rInfo.ifaceName,
+                retStruct,
+                std::move(stmt->return_values)
+            );
+            for (auto& s : tmpBlock->block.stmts) {
+                prefix.push_back(std::move(s));
+            }
+            stmt->return_values = rInfo.isPtr
+                ? makeRefExpr(tmpName)
+                : makeIdentExpr(tmpName, false);
+        }
+    }
+
+    if (!prefix.empty()) {
+        auto blk = std::make_unique<Stmt>();
+        blk->kind = Stmt::Kind::Block;
+        for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+        auto retStmt = std::make_unique<Stmt>();
+        retStmt->kind = Stmt::Kind::Return;
+        retStmt->return_values = std::move(stmt->return_values);
+        blk->block.stmts.push_back(std::move(retStmt));
+        *stmt = std::move(*blk);
+    }
+    break;
+}
+
+
         case Stmt::Kind::ForIn: {
             lowerForInStmt(stmt);
             break;
@@ -3185,7 +3469,7 @@ void LoweringEngine::lowerStmt(Stmt* stmt) {
             break;
         }
 
-        case Stmt::Kind::Return: {
+        /*case Stmt::Kind::Return: {
             lowerExpr(stmt->return_values.get());
             std::vector<std::unique_ptr<Stmt>> prefix;
             collectAndLowerCoalesceInExpr(stmt->return_values.get(), prefix);
@@ -3200,7 +3484,7 @@ void LoweringEngine::lowerStmt(Stmt* stmt) {
                 *stmt = std::move(*blk);
             }
             break;
-        }
+        }*/
 
         case Stmt::Kind::Block: {
             lowerStmtList(stmt->block.stmts);
