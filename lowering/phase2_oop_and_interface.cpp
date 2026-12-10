@@ -1,0 +1,910 @@
+#include "phase2_oop_and_interface.hpp"
+
+std::unique_ptr<Function> OopAndInterfacePhase::lowerConstructorToFunction(
+    Constructor* ctor,
+    const std::string& mangledStructName
+) {
+    if (!ctor) return nullptr;
+
+    auto fn = std::make_unique<Function>();
+    fn->file = ctor->file;
+    fn->line_start = ctor->line_start;
+    fn->column_start = ctor->column_start;
+    fn->line_end = ctor->line_end;
+    fn->column_end = ctor->column_end;
+    fn->visibility = Visibility::Public;
+
+    fn->name = std::make_unique<QualifiedName>();
+    fn->name->parts = {mangledStructName + "_construct"};
+    fn->name->is_absolute = false;
+
+    fn->return_types = std::make_unique<Type>();
+    fn->return_types->base = std::make_unique<QualifiedName>();
+    fn->return_types->base->parts = {"void"};
+
+    Function::Param thisParam;
+    thisParam.type = ctx_.makeStructPointerType(mangledStructName);
+    thisParam.name = "this";
+    thisParam.init = nullptr;
+    fn->params.push_back(std::move(thisParam));
+
+    for (auto& p : ctor->params) {
+        Function::Param copiedParam;
+        copiedParam.type = ctx_.cloneType(p.type.get());
+        copiedParam.name = p.name;
+        copiedParam.init = ctx_.cloneExpr(p.init.get());
+        fn->params.push_back(std::move(copiedParam));
+    }
+
+    if (ctor->body) {
+        fn->body = std::move(ctor->body);
+    } else {
+        fn->body = std::make_unique<Stmt>();
+        fn->body->kind = Stmt::Kind::Block;
+    }
+
+    return fn;
+}
+
+std::unique_ptr<Function> OopAndInterfacePhase::lowerDestructorToFunction(
+    Destructor* dtor,
+    const std::string& mangledStructName
+) {
+    if (!dtor) return nullptr;
+
+    auto fn = std::make_unique<Function>();
+    fn->file = dtor->file;
+    fn->line_start = dtor->line_start;
+    fn->column_start = dtor->column_start;
+    fn->line_end = dtor->line_end;
+    fn->column_end = dtor->column_end;
+    fn->visibility = Visibility::Public;
+
+    fn->name = std::make_unique<QualifiedName>();
+    fn->name->parts = {mangledStructName + "_destruct"};
+    fn->name->is_absolute = false;
+
+    fn->return_types = std::make_unique<Type>();
+    fn->return_types->base = std::make_unique<QualifiedName>();
+    fn->return_types->base->parts = {"void"};
+
+    Function::Param thisParam;
+    thisParam.type = ctx_.makeStructPointerType(mangledStructName);
+    thisParam.name = "this";
+    thisParam.init = nullptr;
+    fn->params.push_back(std::move(thisParam));
+
+    if (dtor->body) {
+        fn->body = std::move(dtor->body);
+    } else {
+        fn->body = std::make_unique<Stmt>();
+        fn->body->kind = Stmt::Kind::Block;
+    }
+
+    return fn;
+}
+
+void OopAndInterfacePhase::prepareStructMethod(Function* mfn, const std::string& mangledStructName) {
+    if (!mfn || !mfn->name || mfn->name->parts.empty()) return;
+
+    std::string mangledMethodName = mfn->name->parts.back();
+    ctx_.recordFunctionInterfaceMetadata(mangledMethodName, mfn);
+
+    if (!mfn->is_static) {
+        bool hasThisAlready = !mfn->params.empty() && mfn->params[0].name == "this";
+        if (!hasThisAlready) {
+            Function::Param thisParam;
+            thisParam.type = ctx_.makeStructPointerType(mangledStructName);
+            thisParam.name = "this";
+            thisParam.init = nullptr;
+            mfn->params.insert(mfn->params.begin(), std::move(thisParam));
+        }
+    }
+}
+
+void OopAndInterfacePhase::emitInterfaceSupportDecls(
+    const LoweringContext::InterfaceMeta& meta,
+    std::vector<std::unique_ptr<Node>>& outDecls
+) {
+    if (!ctx_.emitted_iface_support_.insert(meta.name).second) return;
+
+    auto fatSt = std::make_unique<StructDef>();
+    fatSt->visibility = Visibility::Public;
+    fatSt->name = std::make_unique<QualifiedName>();
+    fatSt->name->parts = {meta.name + "__FatPtr"};
+
+    auto addFieldToStruct = [&](StructDef* target, const std::string& fieldName, std::unique_ptr<Type> fType) {
+        VarDecl vd;
+        vd.visibility = Visibility::Public;
+        vd.type = std::move(fType);
+        VarDecl::Item item;
+        item.name = fieldName;
+        vd.items.push_back(std::move(item));
+        target->members.push_back(std::make_unique<VarDecl>(std::move(vd)));
+    };
+
+    addFieldToStruct(fatSt.get(), "data", ctx_.makePtrType());
+    addFieldToStruct(fatSt.get(), "vtable", ctx_.makePtrType());
+    ctx_.struct_fields_[meta.name + "__FatPtr"] = {
+        {"data", "ptr", true, 1},
+        {"vtable", "ptr", true, 1}
+    };
+    outDecls.push_back(std::move(fatSt));
+
+    auto vtSt = std::make_unique<StructDef>();
+    vtSt->visibility = Visibility::Public;
+    vtSt->name = std::make_unique<QualifiedName>();
+    vtSt->name->parts = {meta.name + "_VTable"};
+
+    std::vector<LoweringContext::StructFieldMeta> vtFieldMeta;
+    for (const auto& m : meta.methods) {
+        addFieldToStruct(vtSt.get(), m.name, ctx_.makePtrType());
+        vtFieldMeta.push_back({m.name, "ptr", true, 1});
+    }
+    ctx_.struct_fields_[meta.name + "_VTable"] = std::move(vtFieldMeta);
+    outDecls.push_back(std::move(vtSt));
+}
+
+void OopAndInterfacePhase::emitStructVtableInstance(
+    const std::string& mangledStructName,
+    const std::string& ifaceName,
+    std::vector<std::unique_ptr<Node>>& outDecls
+) {
+    auto it = ctx_.interfaces_.find(ifaceName);
+    if (it == ctx_.interfaces_.end()) return;
+
+    emitInterfaceSupportDecls(it->second, outDecls);
+
+    auto initExpr = std::make_unique<Expr>();
+    initExpr->kind = Expr::Kind::StructInit;
+    initExpr->struct_init.type_name = ctx_.makeNamedValueType(ifaceName + "_VTable");
+
+    for (const auto& m : it->second.methods) {
+        auto fnAddr = std::make_unique<Expr>();
+        fnAddr->kind = Expr::Kind::Unary;
+        fnAddr->unary.op = UnaryOp::Ref;
+        fnAddr->unary.expr = ctx_.makeIdentExpr(mangledStructName + "_" + m.name, false);
+
+        initExpr->struct_init.fields.push_back({m.name, std::move(fnAddr)});
+    }
+
+    VarDecl vtVar;
+    vtVar.visibility = Visibility::Public;
+    vtVar.type = ctx_.makeNamedValueType(ifaceName + "_VTable");
+
+    VarDecl::Item item;
+    item.name = mangledStructName + "_" + ifaceName + "_vtable";
+    item.init = std::move(initExpr);
+    vtVar.items.push_back(std::move(item));
+
+    outDecls.push_back(std::make_unique<VarDecl>(std::move(vtVar)));
+}
+
+void OopAndInterfacePhase::lowerArrowInPostfix(Expr* expr) {
+    if (!expr || expr->kind != Expr::Kind::Postfix || !expr->postfix.base) return;
+
+    for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
+        auto& op = expr->postfix.ops[i];
+        if (op.kind == Expr::PostfixOp::Kind::Arrow ||
+            op.kind == Expr::PostfixOp::Kind::SafeArrow) {
+            if (i == 0) {
+                auto derefExpr = std::make_unique<Expr>();
+                derefExpr->kind = Expr::Kind::Unary;
+                derefExpr->unary.op = UnaryOp::Deref;
+                derefExpr->unary.expr = std::move(expr->postfix.base);
+                expr->postfix.base = std::move(derefExpr);
+            } else {
+                auto subPostfix = std::make_unique<Expr>();
+                subPostfix->kind = Expr::Kind::Postfix;
+                subPostfix->postfix.base = std::move(expr->postfix.base);
+                for (size_t k = 0; k < i; ++k) {
+                    subPostfix->postfix.ops.push_back(std::move(expr->postfix.ops[k]));
+                }
+
+                auto derefExpr = std::make_unique<Expr>();
+                derefExpr->kind = Expr::Kind::Unary;
+                derefExpr->unary.op = UnaryOp::Deref;
+                derefExpr->unary.expr = std::move(subPostfix);
+
+                expr->postfix.base = std::move(derefExpr);
+                expr->postfix.ops.erase(expr->postfix.ops.begin(),
+                                        expr->postfix.ops.begin() + static_cast<long>(i));
+                i = 0;
+            }
+            expr->postfix.ops[0].kind = Expr::PostfixOp::Kind::MemberAccess;
+        }
+    }
+}
+
+bool OopAndInterfacePhase::tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
+    if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
+        return false;
+    }
+    if (!assignExpr->assign.lhs) return false;
+
+    bool lhsIsPtrToFatPtr = false;
+    std::string ifaceName = ctx_.resolveInterfaceFromExpr(assignExpr->assign.lhs.get(), lhsIsPtrToFatPtr);
+    if (ifaceName.empty()) return false;
+
+    std::string rhsStruct = ctx_.inferExprStructType(assignExpr->assign.rhs.get());
+    if (rhsStruct.empty()) return false;
+
+    std::string resolvedStruct = ctx_.resolveKnownStructName(rhsStruct);
+    if (!resolvedStruct.empty()) rhsStruct = resolvedStruct;
+
+    std::unique_ptr<Expr> dataRhs = ctx_.cloneExpr(assignExpr->assign.rhs.get());
+    if (!ctx_.isExprAlreadyPointer(dataRhs.get())) {
+        auto refExpr = std::make_unique<Expr>();
+        refExpr->kind = Expr::Kind::Unary;
+        refExpr->unary.op = UnaryOp::Ref;
+        refExpr->unary.expr = std::move(dataRhs);
+        dataRhs = std::move(refExpr);
+    }
+
+    std::unique_ptr<Expr> baseTarget = ctx_.buildFatPtrValueExpr(
+        ctx_.cloneExpr(assignExpr->assign.lhs.get()),
+        lhsIsPtrToFatPtr
+    );
+
+    auto setData = std::make_unique<Expr>();
+    setData->kind = Expr::Kind::Assign;
+    setData->assign.op = AssignOp::Assign;
+
+    auto lhsData = std::make_unique<Expr>();
+    lhsData->kind = Expr::Kind::Postfix;
+    lhsData->postfix.base = ctx_.cloneExpr(baseTarget.get());
+    Expr::PostfixOp dataOp;
+    dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    dataOp.name = "data";
+    lhsData->postfix.ops.push_back(std::move(dataOp));
+
+    setData->assign.lhs = std::move(lhsData);
+    setData->assign.rhs = std::move(dataRhs);
+
+    auto stData = std::make_unique<Stmt>();
+    stData->kind = Stmt::Kind::ExprStmt;
+    stData->expr_stmt = std::move(setData);
+    outStmts.push_back(std::move(stData));
+
+    auto setVtable = std::make_unique<Expr>();
+    setVtable->kind = Expr::Kind::Assign;
+    setVtable->assign.op = AssignOp::Assign;
+
+    auto lhsVt = std::make_unique<Expr>();
+    lhsVt->kind = Expr::Kind::Postfix;
+    lhsVt->postfix.base = std::move(baseTarget);
+    Expr::PostfixOp vtOp;
+    vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    vtOp.name = "vtable";
+    lhsVt->postfix.ops.push_back(std::move(vtOp));
+
+    auto vtRef = std::make_unique<Expr>();
+    vtRef->kind = Expr::Kind::Unary;
+    vtRef->unary.op = UnaryOp::Ref;
+    vtRef->unary.expr = ctx_.makeIdentExpr(rhsStruct + "_" + ifaceName + "_vtable", true);
+
+    setVtable->assign.lhs = std::move(lhsVt);
+    setVtable->assign.rhs = std::move(vtRef);
+
+    auto stVt = std::make_unique<Stmt>();
+    stVt->kind = Stmt::Kind::ExprStmt;
+    stVt->expr_stmt = std::move(setVtable);
+    outStmts.push_back(std::move(stVt));
+
+    return true;
+}
+
+bool OopAndInterfacePhase::tryLowerInterfaceMethodCall(Expr* postfixExpr) {
+    if (!postfixExpr || postfixExpr->kind != Expr::Kind::Postfix || !postfixExpr->postfix.base) {
+        return false;
+    }
+
+    size_t memIdx = std::string::npos;
+    size_t callIdx = std::string::npos;
+    for (size_t i = 0; i + 1 < postfixExpr->postfix.ops.size(); ++i) {
+        const auto& opA = postfixExpr->postfix.ops[i];
+        const auto& opB = postfixExpr->postfix.ops[i + 1];
+        bool isMem = (opA.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                      opA.kind == Expr::PostfixOp::Kind::Arrow ||
+                      opA.kind == Expr::PostfixOp::Kind::SafeArrow);
+        if (isMem && opB.kind == Expr::PostfixOp::Kind::Call) {
+            memIdx = i;
+            callIdx = i + 1;
+            break;
+        }
+    }
+
+    if (memIdx == std::string::npos || callIdx == std::string::npos) {
+        return false;
+    }
+
+    std::unique_ptr<Expr> receiverExpr;
+    if (memIdx == 0) {
+        receiverExpr = ctx_.cloneExpr(postfixExpr->postfix.base.get());
+    } else {
+        auto sub = std::make_unique<Expr>();
+        sub->kind = Expr::Kind::Postfix;
+        sub->postfix.base = ctx_.cloneExpr(postfixExpr->postfix.base.get());
+        for (size_t k = 0; k < memIdx; ++k) {
+            Expr::PostfixOp copied;
+            copied.kind = postfixExpr->postfix.ops[k].kind;
+            copied.name = postfixExpr->postfix.ops[k].name;
+            copied.index = ctx_.cloneExpr(postfixExpr->postfix.ops[k].index.get());
+            for (auto& a : postfixExpr->postfix.ops[k].args) {
+                copied.args.push_back(ctx_.cloneExpr(a.get()));
+            }
+            sub->postfix.ops.push_back(std::move(copied));
+        }
+        receiverExpr = std::move(sub);
+    }
+
+    bool isPtrToFatPtr = false;
+    std::string ifaceName = ctx_.resolveInterfaceFromExpr(receiverExpr.get(), isPtrToFatPtr);
+    if (ifaceName.empty()) return false;
+
+    std::unique_ptr<Expr> fatPtrVal = ctx_.buildFatPtrValueExpr(std::move(receiverExpr), isPtrToFatPtr);
+    const auto& memOp = postfixExpr->postfix.ops[memIdx];
+    auto& callOp = postfixExpr->postfix.ops[callIdx];
+
+    auto dataAccess = std::make_unique<Expr>();
+    dataAccess->kind = Expr::Kind::Postfix;
+    dataAccess->postfix.base = ctx_.cloneExpr(fatPtrVal.get());
+    Expr::PostfixOp dataOp;
+    dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    dataOp.name = "data";
+    dataAccess->postfix.ops.push_back(std::move(dataOp));
+
+    std::vector<std::unique_ptr<Expr>> newArgs;
+    newArgs.push_back(std::move(dataAccess));
+    for (auto& a : callOp.args) {
+        newArgs.push_back(std::move(a));
+    }
+
+    auto vtAccess = std::make_unique<Expr>();
+    vtAccess->kind = Expr::Kind::Postfix;
+    vtAccess->postfix.base = std::move(fatPtrVal);
+    Expr::PostfixOp vtOp;
+    vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    vtOp.name = "vtable";
+    vtAccess->postfix.ops.push_back(std::move(vtOp));
+
+    auto vtCast = std::make_unique<Expr>();
+    vtCast->kind = Expr::Kind::Cast;
+    vtCast->cast.base = std::move(vtAccess);
+
+    auto vtPtrType = ctx_.makeNamedValueType(ifaceName + "_VTable");
+    TypeModifier pMod;
+    pMod.kind = TypeModifier::Kind::Pointer;
+    vtPtrType->modifiers.push_back(std::move(pMod));
+    vtCast->cast.target = std::move(vtPtrType);
+
+    auto vtDeref = std::make_unique<Expr>();
+    vtDeref->kind = Expr::Kind::Unary;
+    vtDeref->unary.op = UnaryOp::Deref;
+    vtDeref->unary.expr = std::move(vtCast);
+
+    auto fnPtrAccess = std::make_unique<Expr>();
+    fnPtrAccess->kind = Expr::Kind::Postfix;
+    fnPtrAccess->postfix.base = std::move(vtDeref);
+    Expr::PostfixOp memberOp;
+    memberOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+    memberOp.name = memOp.name;
+    fnPtrAccess->postfix.ops.push_back(std::move(memberOp));
+
+    auto newCall = std::make_unique<Expr>();
+    newCall->kind = Expr::Kind::Postfix;
+    newCall->postfix.base = std::move(fnPtrAccess);
+
+    Expr::PostfixOp finalCallOp;
+    finalCallOp.kind = Expr::PostfixOp::Kind::Call;
+    finalCallOp.args = std::move(newArgs);
+    newCall->postfix.ops.push_back(std::move(finalCallOp));
+
+    if (callIdx + 1 == postfixExpr->postfix.ops.size()) {
+        *postfixExpr = std::move(*newCall);
+    } else {
+        postfixExpr->postfix.base = std::move(newCall);
+        postfixExpr->postfix.ops.erase(
+            postfixExpr->postfix.ops.begin(),
+            postfixExpr->postfix.ops.begin() + static_cast<long>(callIdx + 1)
+        );
+    }
+
+    return true;
+}
+
+void OopAndInterfacePhase::collectAndLowerInterfaceCallArgs(Expr* expr, std::vector<std::unique_ptr<Stmt>>& prefixStmts) {
+    if (!expr) return;
+
+    switch (expr->kind) {
+        case Expr::Kind::Unary:
+        case Expr::Kind::Move:
+            collectAndLowerInterfaceCallArgs(expr->unary.expr.get(), prefixStmts);
+            break;
+        case Expr::Kind::Try:
+            collectAndLowerInterfaceCallArgs(expr->try_expr.expr.get(), prefixStmts);
+            break;
+        case Expr::Kind::Group:
+            collectAndLowerInterfaceCallArgs(expr->group.expr.get(), prefixStmts);
+            break;
+        case Expr::Kind::Cast:
+            collectAndLowerInterfaceCallArgs(expr->cast.base.get(), prefixStmts);
+            break;
+        case Expr::Kind::Binary:
+            collectAndLowerInterfaceCallArgs(expr->binary.lhs.get(), prefixStmts);
+            collectAndLowerInterfaceCallArgs(expr->binary.rhs.get(), prefixStmts);
+            break;
+        case Expr::Kind::Assign:
+            collectAndLowerInterfaceCallArgs(expr->assign.lhs.get(), prefixStmts);
+            collectAndLowerInterfaceCallArgs(expr->assign.rhs.get(), prefixStmts);
+            break;
+        case Expr::Kind::Ternary:
+            collectAndLowerInterfaceCallArgs(expr->ternary.cond.get(), prefixStmts);
+            collectAndLowerInterfaceCallArgs(expr->ternary.then_expr.get(), prefixStmts);
+            collectAndLowerInterfaceCallArgs(expr->ternary.else_expr.get(), prefixStmts);
+            break;
+        case Expr::Kind::Postfix: {
+            collectAndLowerInterfaceCallArgs(expr->postfix.base.get(), prefixStmts);
+
+            std::string fnName;
+            if (expr->postfix.base &&
+                expr->postfix.base->kind == Expr::Kind::Ident &&
+                expr->postfix.base->ident &&
+                !expr->postfix.base->ident->parts.empty()) {
+                fnName = expr->postfix.base->ident->parts.back();
+            }
+
+            for (auto& op : expr->postfix.ops) {
+                if (op.index) collectAndLowerInterfaceCallArgs(op.index.get(), prefixStmts);
+
+                if (op.kind == Expr::PostfixOp::Kind::Call) {
+                    auto it = ctx_.func_param_ifaces_.find(fnName);
+                    for (size_t i = 0; i < op.args.size(); ++i) {
+                        collectAndLowerInterfaceCallArgs(op.args[i].get(), prefixStmts);
+                        if (it == ctx_.func_param_ifaces_.end() || i >= it->second.size()) continue;
+
+                        const auto& pInfo = it->second[i];
+                        if (pInfo.ifaceName.empty()) continue;
+
+                        std::string argStruct = ctx_.inferExprStructType(op.args[i].get());
+                        if (argStruct.empty() ||
+                            argStruct == pInfo.ifaceName + "__FatPtr" ||
+                            argStruct == pInfo.ifaceName + "_VTable") {
+                            continue;
+                        }
+
+                        std::string resolvedSt = ctx_.resolveKnownStructName(argStruct);
+                        if (!resolvedSt.empty()) argStruct = resolvedSt;
+
+                        std::string tmpName = ctx_.nextIfaceTmpName();
+                        auto tmpBlock = ctx_.buildFatPtrTempAndAssignStmts(
+                            tmpName,
+                            pInfo.ifaceName,
+                            argStruct,
+                            std::move(op.args[i])
+                        );
+                        for (auto& s : tmpBlock->block.stmts) {
+                            prefixStmts.push_back(std::move(s));
+                        }
+
+                        op.args[i] = pInfo.isPtr
+                            ? ctx_.makeRefExpr(tmpName)
+                            : ctx_.makeIdentExpr(tmpName, false);
+                    }
+                } else {
+                    for (auto& a : op.args) {
+                        collectAndLowerInterfaceCallArgs(a.get(), prefixStmts);
+                    }
+                }
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void OopAndInterfacePhase::lowerExpr(Expr* expr) {
+    if (!expr) return;
+
+    switch (expr->kind) {
+        case Expr::Kind::Postfix: {
+            lowerExpr(expr->postfix.base.get());
+            for (auto& op : expr->postfix.ops) {
+                for (auto& a : op.args) lowerExpr(a.get());
+                if (op.index) lowerExpr(op.index.get());
+            }
+
+            lowerArrowInPostfix(expr);
+            if (tryLowerInterfaceMethodCall(expr)) {
+                break;
+            }
+
+            if (expr->postfix.base && expr->postfix.ops.size() >= 2) {
+                for (size_t i = 0; i + 1 < expr->postfix.ops.size(); ++i) {
+                    const auto& memOp = expr->postfix.ops[i];
+                    auto& callOp = expr->postfix.ops[i + 1];
+
+                    bool isMemberOrArrow =
+                        (memOp.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                         memOp.kind == Expr::PostfixOp::Kind::Arrow ||
+                         memOp.kind == Expr::PostfixOp::Kind::SafeArrow);
+
+                    if (isMemberOrArrow && callOp.kind == Expr::PostfixOp::Kind::Call) {
+                        std::unique_ptr<Expr> receiverExpr;
+                        if (i == 0) {
+                            receiverExpr = ctx_.cloneExpr(expr->postfix.base.get());
+                        } else {
+                            auto subPostfix = std::make_unique<Expr>();
+                            subPostfix->kind = Expr::Kind::Postfix;
+                            subPostfix->postfix.base = ctx_.cloneExpr(expr->postfix.base.get());
+                            for (size_t k = 0; k < i; ++k) {
+                                Expr::PostfixOp subOp;
+                                subOp.kind = expr->postfix.ops[k].kind;
+                                subOp.name = expr->postfix.ops[k].name;
+                                subOp.index = ctx_.cloneExpr(expr->postfix.ops[k].index.get());
+                                for (auto& a : expr->postfix.ops[k].args) {
+                                    subOp.args.push_back(ctx_.cloneExpr(a.get()));
+                                }
+                                subPostfix->postfix.ops.push_back(std::move(subOp));
+                            }
+                            receiverExpr = std::move(subPostfix);
+                        }
+
+                        std::string structType = ctx_.inferExprStructType(receiverExpr.get());
+                        if (structType.empty() && receiverExpr &&
+                            receiverExpr->kind == Expr::Kind::Ident &&
+                            receiverExpr->ident && !receiverExpr->ident->parts.empty()) {
+                            const std::string& rName = receiverExpr->ident->parts.back();
+                            if (ctx_.var_struct_types_.count(rName)) {
+                                structType = ctx_.var_struct_types_.at(rName);
+                            }
+                        }
+                        if (!structType.empty()) {
+                            std::string resolvedSt = ctx_.resolveKnownStructName(structType);
+                            if (!resolvedSt.empty()) structType = resolvedSt;
+                        }
+
+                        bool isKnownMethod = (!structType.empty() &&
+                            ctx_.struct_methods_.count(structType) &&
+                            ctx_.struct_methods_.at(structType).count(memOp.name));
+
+                        if (!isKnownMethod && !structType.empty()) {
+                            bool isField = false;
+                            if (ctx_.struct_fields_.count(structType)) {
+                                for (const auto& f : ctx_.struct_fields_.at(structType)) {
+                                    if (f.name == memOp.name) {
+                                        isField = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!isField) {
+                                isKnownMethod = true;
+                            }
+                        }
+
+                        if (isKnownMethod) {
+                            std::string mangledMethod = structType + "_" + memOp.name;
+                            std::vector<std::unique_ptr<Expr>> newArgs;
+                            newArgs.push_back(ctx_.makeReceiverPointerExpr(receiverExpr.get()));
+                            for (auto& a : callOp.args) {
+                                newArgs.push_back(std::move(a));
+                            }
+                            callOp.args = std::move(newArgs);
+
+                            if (i == 0) {
+                                expr->postfix.base = ctx_.makeIdentExpr(mangledMethod, false);
+                                expr->postfix.ops.erase(expr->postfix.ops.begin());
+                                break;
+                            } else {
+                                auto callPostfix = std::make_unique<Expr>();
+                                callPostfix->kind = Expr::Kind::Postfix;
+                                callPostfix->postfix.base = ctx_.makeIdentExpr(mangledMethod, false);
+                                Expr::PostfixOp directCall;
+                                directCall.kind = Expr::PostfixOp::Kind::Call;
+                                directCall.args = std::move(callOp.args);
+                                callPostfix->postfix.ops.push_back(std::move(directCall));
+
+                                if (i + 2 == expr->postfix.ops.size()) {
+                                    *expr = std::move(*callPostfix);
+                                } else {
+                                    expr->postfix.base = std::move(callPostfix);
+                                    expr->postfix.ops.erase(expr->postfix.ops.begin(),
+                                                            expr->postfix.ops.begin() + static_cast<long>(i + 2));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (expr->postfix.base &&
+                expr->postfix.base->kind == Expr::Kind::Ident &&
+                expr->postfix.base->ident &&
+                !expr->postfix.base->ident->parts.empty() &&
+                !expr->postfix.ops.empty() &&
+                expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Call) {
+                const std::string& calleeName = expr->postfix.base->ident->parts.back();
+                if (!ctx_.isShadowedByLocal(calleeName)) {
+                    std::string sName = ctx_.resolveKnownStructName(calleeName);
+                    if (!sName.empty() && ctx_.struct_has_ctor_.count(sName)) {
+                        expr->postfix.base->ident->parts = {sName + "_construct"};
+                        expr->postfix.base->ident->is_absolute = false;
+                    }
+                }
+            }
+            break;
+        }
+        case Expr::Kind::Unary:
+        case Expr::Kind::Move:
+            lowerExpr(expr->unary.expr.get());
+            break;
+        case Expr::Kind::Try:
+            lowerExpr(expr->try_expr.expr.get());
+            break;
+        case Expr::Kind::Group:
+            lowerExpr(expr->group.expr.get());
+            break;
+        case Expr::Kind::Cast:
+            lowerExpr(expr->cast.base.get());
+            break;
+        case Expr::Kind::Binary:
+            lowerExpr(expr->binary.lhs.get());
+            lowerExpr(expr->binary.rhs.get());
+            break;
+        case Expr::Kind::Assign:
+            lowerExpr(expr->assign.lhs.get());
+            lowerExpr(expr->assign.rhs.get());
+            break;
+        case Expr::Kind::Ternary:
+            lowerExpr(expr->ternary.cond.get());
+            lowerExpr(expr->ternary.then_expr.get());
+            lowerExpr(expr->ternary.else_expr.get());
+            break;
+        case Expr::Kind::New:
+            for (auto& a : expr->new_expr.args) lowerExpr(a.get());
+            for (auto& d : expr->new_expr.array_dims) lowerExpr(d.get());
+            break;
+        case Expr::Kind::StructInit:
+            for (auto& f : expr->struct_init.fields) lowerExpr(f.second.get());
+            break;
+        case Expr::Kind::ArrayLiteral:
+            for (auto& item : expr->array_items) lowerExpr(item.get());
+            break;
+        case Expr::Kind::Intrinsic:
+            for (auto& a : expr->intrinsic.args) lowerExpr(a.get());
+            break;
+        default:
+            break;
+    }
+}
+
+void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
+    if (!stmt) return;
+
+    switch (stmt->kind) {
+        case Stmt::Kind::ExprStmt: {
+            std::vector<std::unique_ptr<Stmt>> ifaceAssignStmts;
+            if (tryLowerInterfaceAssign(stmt->expr_stmt.get(), ifaceAssignStmts)) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& s : ifaceAssignStmts) {
+                    blk->block.stmts.push_back(std::move(s));
+                }
+                *stmt = std::move(*blk);
+                break;
+            }
+            lowerExpr(stmt->expr_stmt.get());
+            std::vector<std::unique_ptr<Stmt>> prefix;
+            collectAndLowerInterfaceCallArgs(stmt->expr_stmt.get(), prefix);
+            if (!prefix.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                auto selfCopy = std::make_unique<Stmt>();
+                selfCopy->kind = Stmt::Kind::ExprStmt;
+                selfCopy->expr_stmt = std::move(stmt->expr_stmt);
+                blk->block.stmts.push_back(std::move(selfCopy));
+                *stmt = std::move(*blk);
+            }
+            break;
+        }
+        case Stmt::Kind::Return: {
+            lowerExpr(stmt->return_values.get());
+            std::vector<std::unique_ptr<Stmt>> prefix;
+            collectAndLowerInterfaceCallArgs(stmt->return_values.get(), prefix);
+
+            std::string fnName = (currentFunc && currentFunc->name && !currentFunc->name->parts.empty())
+                ? currentFunc->name->parts.back() : "";
+            auto retIt = ctx_.func_return_iface_types_.find(fnName);
+            if (stmt->return_values && retIt != ctx_.func_return_iface_types_.end() && !retIt->second.ifaceName.empty()) {
+                const auto& rInfo = retIt->second;
+                std::string retStruct = ctx_.inferExprStructType(stmt->return_values.get());
+                if (!retStruct.empty() &&
+                    retStruct != rInfo.ifaceName + "__FatPtr" &&
+                    retStruct != rInfo.ifaceName + "_VTable") {
+                    std::string resolvedSt = ctx_.resolveKnownStructName(retStruct);
+                    if (!resolvedSt.empty()) retStruct = resolvedSt;
+
+                    std::string tmpName = ctx_.nextIfaceTmpName("__iface_ret_");
+                    auto tmpBlock = ctx_.buildFatPtrTempAndAssignStmts(
+                        tmpName,
+                        rInfo.ifaceName,
+                        retStruct,
+                        std::move(stmt->return_values)
+                    );
+                    for (auto& s : tmpBlock->block.stmts) {
+                        prefix.push_back(std::move(s));
+                    }
+                    stmt->return_values = rInfo.isPtr
+                        ? ctx_.makeRefExpr(tmpName)
+                        : ctx_.makeIdentExpr(tmpName, false);
+                }
+            }
+
+            if (!prefix.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                auto retStmt = std::make_unique<Stmt>();
+                retStmt->kind = Stmt::Kind::Return;
+                retStmt->return_values = std::move(stmt->return_values);
+                blk->block.stmts.push_back(std::move(retStmt));
+                *stmt = std::move(*blk);
+            }
+            break;
+        }
+        case Stmt::Kind::VarDecl: {
+            ctx_.recordVarStructType("", stmt->var_decl.type.get());
+            std::vector<std::unique_ptr<Stmt>> prefix;
+            std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
+            for (auto& it : stmt->var_decl.items) {
+                ctx_.recordVarStructType(it.name, stmt->var_decl.type.get());
+                if (it.init) {
+                    lowerExpr(it.init.get());
+                    collectAndLowerInterfaceCallArgs(it.init.get(), prefix);
+                    ctx_.lowerConstructorCallInInit(it.name, it.init.get());
+
+                    std::string ctorStruct;
+                    if (ctx_.isConstructCallExpr(it.init.get(), ctorStruct)) {
+                        auto callStmt = std::make_unique<Stmt>();
+                        callStmt->kind = Stmt::Kind::ExprStmt;
+                        callStmt->expr_stmt = std::move(it.init);
+                        suffixCtorCalls.push_back(std::move(callStmt));
+                    }
+                }
+                for (auto& a : it.args) {
+                    if (a) {
+                        lowerExpr(a.get());
+                        collectAndLowerInterfaceCallArgs(a.get(), prefix);
+                    }
+                }
+            }
+            if (!prefix.empty() || !suffixCtorCalls.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                auto declStmt = std::make_unique<Stmt>();
+                declStmt->kind = Stmt::Kind::VarDecl;
+                declStmt->var_decl = std::move(stmt->var_decl);
+                blk->block.stmts.push_back(std::move(declStmt));
+                for (auto& cStmt : suffixCtorCalls) blk->block.stmts.push_back(std::move(cStmt));
+                *stmt = std::move(*blk);
+            }
+            break;
+        }
+        case Stmt::Kind::Block:
+            for (auto& s : stmt->block.stmts) lowerStmt(s.get(), currentFunc);
+            break;
+        case Stmt::Kind::If:
+            if (stmt->if_stmt.cond) lowerExpr(stmt->if_stmt.cond.get());
+            if (stmt->if_stmt.then_block) lowerStmt(stmt->if_stmt.then_block.get(), currentFunc);
+            for (auto& elif : stmt->if_stmt.elifs) {
+                if (elif.cond) lowerExpr(elif.cond.get());
+                if (elif.block) lowerStmt(elif.block.get(), currentFunc);
+            }
+            if (stmt->if_stmt.else_block) lowerStmt(stmt->if_stmt.else_block.get(), currentFunc);
+            break;
+        case Stmt::Kind::While:
+            if (stmt->while_stmt.cond) lowerExpr(stmt->while_stmt.cond.get());
+            if (stmt->while_stmt.body) lowerStmt(stmt->while_stmt.body.get(), currentFunc);
+            break;
+        case Stmt::Kind::ForIn:
+            if (stmt->for_in_stmt.iterable) lowerExpr(stmt->for_in_stmt.iterable.get());
+            if (stmt->for_in_stmt.where_cond) lowerExpr(stmt->for_in_stmt.where_cond.get());
+            if (stmt->for_in_stmt.body) lowerStmt(stmt->for_in_stmt.body.get(), currentFunc);
+            break;
+        case Stmt::Kind::DoStmt:
+            if (stmt->do_stmt.body) lowerStmt(stmt->do_stmt.body.get(), currentFunc);
+            if (stmt->do_stmt.cond) lowerExpr(stmt->do_stmt.cond.get());
+            if (stmt->do_stmt.catch_body) lowerStmt(stmt->do_stmt.catch_body.get(), currentFunc);
+            break;
+        case Stmt::Kind::SwitchCase:
+            if (stmt->switch_stmt.expr) lowerExpr(stmt->switch_stmt.expr.get());
+            for (auto& c : stmt->switch_stmt.cases) {
+                for (auto& v : c.values) lowerExpr(v.get());
+                if (c.body) lowerStmt(c.body.get(), currentFunc);
+            }
+            break;
+        case Stmt::Kind::Unsafe:
+            if (stmt->unsafe_stmt.stmt) lowerStmt(stmt->unsafe_stmt.stmt.get(), currentFunc);
+            break;
+        case Stmt::Kind::Drop:
+            lowerExpr(stmt->drop_stmt.expr.get());
+            break;
+        case Stmt::Kind::Wipe:
+            lowerExpr(stmt->wipe_stmt.expr.get());
+            break;
+        case Stmt::Kind::ThrowStmt:
+            lowerExpr(stmt->throw_stmt.expr.get());
+            break;
+        default:
+            break;
+    }
+}
+
+void OopAndInterfacePhase::lowerFunction(Function* func) {
+    if (!func) return;
+    for (const auto& p : func->params) {
+        ctx_.recordVarStructType(p.name, p.type.get());
+    }
+    if (func->body) {
+        lowerStmt(func->body.get(), func);
+    }
+}
+
+void OopAndInterfacePhase::run(FileProgram* program) {
+    if (!program) return;
+
+    std::vector<std::unique_ptr<Node>> nextDecls;
+    for (auto& node : program->decls) {
+        if (auto st = dynamic_cast<StructDef*>(node.get())) {
+            std::string mangledStructName = (st->name && !st->name->parts.empty())
+                ? st->name->parts.back() : "AnonymousStruct";
+
+            auto parentIt = ctx_.struct_parent_iface_.find(mangledStructName);
+            if (parentIt != ctx_.struct_parent_iface_.end()) {
+                emitStructVtableInstance(mangledStructName, parentIt->second, nextDecls);
+            }
+
+            std::vector<std::unique_ptr<Node>> remainingMembers;
+            for (auto& mem : st->members) {
+                if (auto mfn = dynamic_cast<Function*>(mem.get())) {
+                    prepareStructMethod(mfn, mangledStructName);
+                    nextDecls.push_back(std::move(mem));
+                } else {
+                    remainingMembers.push_back(std::move(mem));
+                }
+            }
+            st->members = std::move(remainingMembers);
+
+            if (st->ctor) {
+                ctx_.struct_has_ctor_[mangledStructName] = true;
+                if (auto ctorFn = lowerConstructorToFunction(st->ctor.get(), mangledStructName)) {
+                    nextDecls.push_back(std::move(ctorFn));
+                }
+            }
+            if (st->dtor) {
+                ctx_.struct_has_dtor_[mangledStructName] = true;
+                if (auto dtorFn = lowerDestructorToFunction(st->dtor.get(), mangledStructName)) {
+                    nextDecls.push_back(std::move(dtorFn));
+                }
+            }
+            if (st->default_ctor) {
+                if (auto defCtorFn = lowerConstructorToFunction(st->default_ctor.get(), mangledStructName)) {
+                    nextDecls.push_back(std::move(defCtorFn));
+                }
+            }
+        }
+        nextDecls.push_back(std::move(node));
+    }
+    program->decls = std::move(nextDecls);
+
+    for (auto& node : program->decls) {
+        if (auto func = dynamic_cast<Function*>(node.get())) {
+            lowerFunction(func);
+        }
+    }
+}
