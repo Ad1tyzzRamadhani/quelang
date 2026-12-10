@@ -297,6 +297,66 @@ private:
         return false;
     }
 
+    std::string resolveInterfaceFromExpr(const Expr* expr, bool& outIsPointerToFatPtr) const {
+        outIsPointerToFatPtr = false;
+        if (!expr) return "";
+
+        if (expr->kind == Expr::Kind::Group && expr->group.expr) {
+            return resolveInterfaceFromExpr(expr->group.expr.get(), outIsPointerToFatPtr);
+        }
+
+        if (expr->kind == Expr::Kind::Ident && expr->ident && !expr->ident->parts.empty()) {
+            const std::string& name = expr->ident->parts.back();
+            auto it = var_interface_types_.find(name);
+            if (it != var_interface_types_.end()) {
+                outIsPointerToFatPtr = pointer_struct_vars_.count(name) > 0;
+                return it->second;
+            }
+        }
+
+        if (expr->kind == Expr::Kind::Unary && expr->unary.op == UnaryOp::Deref && expr->unary.expr) {
+            bool innerPtr = false;
+            std::string iface = resolveInterfaceFromExpr(expr->unary.expr.get(), innerPtr);
+            if (!iface.empty()) {
+                // Jika *pb (pointer ke FatPtr), dereference menghasilkan nilai FatPtr
+                outIsPointerToFatPtr = false;
+                return iface;
+            }
+        }
+
+        if (expr->kind == Expr::Kind::Postfix && expr->postfix.base) {
+            bool curPtr = false;
+            std::string curIface = resolveInterfaceFromExpr(expr->postfix.base.get(), curPtr);
+            if (curIface.empty()) return "";
+
+            for (const auto& op : expr->postfix.ops) {
+                if (op.kind == Expr::PostfixOp::Kind::Index) {
+                    // [N]Base -> elemen adalah FatPtr (curPtr tetap false)
+                    // [N]Base* -> elemen adalah FatPtr* (curPtr jadi true)
+                    continue;
+                }
+                break;
+            }
+            outIsPointerToFatPtr = curPtr;
+            return curIface;
+        }
+
+        return "";
+    }
+
+    std::unique_ptr<Expr> buildFatPtrValueExpr(std::unique_ptr<Expr> targetExpr, bool isPointerToFatPtr) const {
+        if (!targetExpr) return nullptr;
+        if (!isPointerToFatPtr) {
+            return targetExpr;
+        }
+        auto deref = std::make_unique<Expr>();
+        deref->kind = Expr::Kind::Unary;
+        deref->unary.op = UnaryOp::Deref;
+        deref->unary.expr = std::move(targetExpr);
+        return deref;
+    }
+
+
     std::unique_ptr<Type> makeStructPointerType(const std::string& mangledStructName) const {
         auto t = std::make_unique<Type>();
         t->base = std::make_unique<QualifiedName>();
@@ -1647,7 +1707,7 @@ private:
     }
 
 
-    bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
+    /*bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
         if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
             return false;
         }
@@ -1713,9 +1773,93 @@ private:
         outStmts.push_back(std::move(stVt));
 
         return true;
+    }*/
+
+    bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts) {
+        if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
+            return false;
+        }
+        if (!assignExpr->assign.lhs) return false;
+
+        bool lhsIsPtrToFatPtr = false;
+        std::string ifaceName = resolveInterfaceFromExpr(assignExpr->assign.lhs.get(), lhsIsPtrToFatPtr);
+        if (ifaceName.empty()) return false;
+
+        std::string rhsStruct = inferExprStructType(assignExpr->assign.rhs.get());
+        if (rhsStruct.empty()) return false;
+
+        std::string resolvedStruct = resolveKnownStructName(rhsStruct);
+        if (!resolvedStruct.empty()) rhsStruct = resolvedStruct;
+
+        // Jika RHS bukan pointer (misal lvalue struct `d`), ambil alamatnya (&d).
+        // Jika RHS sudah pointer (misal `ptrD` atau `new Derived`), gunakan langsung.
+        std::unique_ptr<Expr> dataRhs = cloneExpr(assignExpr->assign.rhs.get());
+        if (!isExprAlreadyPointer(dataRhs.get())) {
+            auto refExpr = std::make_unique<Expr>();
+            refExpr->kind = Expr::Kind::Unary;
+            refExpr->unary.op = UnaryOp::Ref;
+            refExpr->unary.expr = std::move(dataRhs);
+            dataRhs = std::move(refExpr);
+        }
+
+        std::unique_ptr<Expr> baseTarget = buildFatPtrValueExpr(
+            cloneExpr(assignExpr->assign.lhs.get()),
+            lhsIsPtrToFatPtr
+        );
+
+        // 1. target.data = <dataRhs>
+        auto setData = std::make_unique<Expr>();
+        setData->kind = Expr::Kind::Assign;
+        setData->assign.op = AssignOp::Assign;
+
+        auto lhsData = std::make_unique<Expr>();
+        lhsData->kind = Expr::Kind::Postfix;
+        lhsData->postfix.base = cloneExpr(baseTarget.get());
+        Expr::PostfixOp dataOp;
+        dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        dataOp.name = "data";
+        lhsData->postfix.ops.push_back(std::move(dataOp));
+
+        setData->assign.lhs = std::move(lhsData);
+        setData->assign.rhs = std::move(dataRhs);
+
+        auto stData = std::make_unique<Stmt>();
+        stData->kind = Stmt::Kind::ExprStmt;
+        stData->expr_stmt = std::move(setData);
+        outStmts.push_back(std::move(stData));
+
+        // 2. target.vtable = &<Derived>_<Iface>_vtable
+        auto setVtable = std::make_unique<Expr>();
+        setVtable->kind = Expr::Kind::Assign;
+        setVtable->assign.op = AssignOp::Assign;
+
+        auto lhsVt = std::make_unique<Expr>();
+        lhsVt->kind = Expr::Kind::Postfix;
+        lhsVt->postfix.base = std::move(baseTarget);
+        Expr::PostfixOp vtOp;
+        vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        vtOp.name = "vtable";
+        lhsVt->postfix.ops.push_back(std::move(vtOp));
+
+        auto vtRef = std::make_unique<Expr>();
+        vtRef->kind = Expr::Kind::Unary;
+        vtRef->unary.op = UnaryOp::Ref;
+        vtRef->unary.expr = makeIdentExpr(rhsStruct + "_" + ifaceName + "_vtable", true);
+
+        setVtable->assign.lhs = std::move(lhsVt);
+        setVtable->assign.rhs = std::move(vtRef);
+
+        auto stVt = std::make_unique<Stmt>();
+        stVt->kind = Stmt::Kind::ExprStmt;
+        stVt->expr_stmt = std::move(setVtable);
+        outStmts.push_back(std::move(stVt));
+
+        return true;
     }
 
-    bool tryLowerInterfaceMethodCall(Expr* postfixExpr) {
+
+
+    /*bool tryLowerInterfaceMethodCall(Expr* postfixExpr) {
         if (!postfixExpr || postfixExpr->kind != Expr::Kind::Postfix) return false;
         if (!postfixExpr->postfix.base || postfixExpr->postfix.base->kind != Expr::Kind::Ident ||
             !postfixExpr->postfix.base->ident || postfixExpr->postfix.base->ident->parts.empty()) {
@@ -1799,7 +1943,131 @@ private:
         }
 
         return true;
+    }*/
+
+    bool tryLowerInterfaceMethodCall(Expr* postfixExpr) {
+        if (!postfixExpr || postfixExpr->kind != Expr::Kind::Postfix || !postfixExpr->postfix.base) {
+            return false;
+        }
+
+        // Cari pasangan MemberAccess diikuti Call pada ops
+        size_t memIdx = std::string::npos;
+        size_t callIdx = std::string::npos;
+        for (size_t i = 0; i + 1 < postfixExpr->postfix.ops.size(); ++i) {
+            const auto& opA = postfixExpr->postfix.ops[i];
+            const auto& opB = postfixExpr->postfix.ops[i + 1];
+            bool isMem = (opA.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                          opA.kind == Expr::PostfixOp::Kind::Arrow ||
+                          opA.kind == Expr::PostfixOp::Kind::SafeArrow);
+            if (isMem && opB.kind == Expr::PostfixOp::Kind::Call) {
+                memIdx = i;
+                callIdx = i + 1;
+                break;
+            }
+        }
+
+        if (memIdx == std::string::npos || callIdx == std::string::npos) {
+            return false;
+        }
+
+        // Bangun ekspresi penerima sebelum memIdx (misal `b`, `b[0]`, atau `*pb` / `*pb[0]`)
+        std::unique_ptr<Expr> receiverExpr;
+        if (memIdx == 0) {
+            receiverExpr = cloneExpr(postfixExpr->postfix.base.get());
+        } else {
+            auto sub = std::make_unique<Expr>();
+            sub->kind = Expr::Kind::Postfix;
+            sub->postfix.base = cloneExpr(postfixExpr->postfix.base.get());
+            for (size_t k = 0; k < memIdx; ++k) {
+                Expr::PostfixOp copied;
+                copied.kind = postfixExpr->postfix.ops[k].kind;
+                copied.name = postfixExpr->postfix.ops[k].name;
+                copied.index = cloneExpr(postfixExpr->postfix.ops[k].index.get());
+                for (auto& a : postfixExpr->postfix.ops[k].args) {
+                    copied.args.push_back(cloneExpr(a.get()));
+                }
+                sub->postfix.ops.push_back(std::move(copied));
+            }
+            receiverExpr = std::move(sub);
+        }
+
+        bool isPtrToFatPtr = false;
+        std::string ifaceName = resolveInterfaceFromExpr(receiverExpr.get(), isPtrToFatPtr);
+        if (ifaceName.empty()) return false;
+
+        std::unique_ptr<Expr> fatPtrVal = buildFatPtrValueExpr(std::move(receiverExpr), isPtrToFatPtr);
+        const auto& memOp = postfixExpr->postfix.ops[memIdx];
+        auto& callOp = postfixExpr->postfix.ops[callIdx];
+
+        // Argumen pertama = fatPtrVal.data
+        auto dataAccess = std::make_unique<Expr>();
+        dataAccess->kind = Expr::Kind::Postfix;
+        dataAccess->postfix.base = cloneExpr(fatPtrVal.get());
+        Expr::PostfixOp dataOp;
+        dataOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        dataOp.name = "data";
+        dataAccess->postfix.ops.push_back(std::move(dataOp));
+
+        std::vector<std::unique_ptr<Expr>> newArgs;
+        newArgs.push_back(std::move(dataAccess));
+        for (auto& a : callOp.args) {
+            newArgs.push_back(std::move(a));
+        }
+
+        // VTable lookup: (*((Iface_VTable*)fatPtrVal.vtable)).<method>
+        auto vtAccess = std::make_unique<Expr>();
+        vtAccess->kind = Expr::Kind::Postfix;
+        vtAccess->postfix.base = std::move(fatPtrVal);
+        Expr::PostfixOp vtOp;
+        vtOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        vtOp.name = "vtable";
+        vtAccess->postfix.ops.push_back(std::move(vtOp));
+
+        auto vtCast = std::make_unique<Expr>();
+        vtCast->kind = Expr::Kind::Cast;
+        vtCast->cast.base = std::move(vtAccess);
+
+        auto vtPtrType = makeNamedValueType(ifaceName + "_VTable");
+        TypeModifier pMod;
+        pMod.kind = TypeModifier::Kind::Pointer;
+        vtPtrType->modifiers.push_back(std::move(pMod));
+        vtCast->cast.target = std::move(vtPtrType);
+
+        auto vtDeref = std::make_unique<Expr>();
+        vtDeref->kind = Expr::Kind::Unary;
+        vtDeref->unary.op = UnaryOp::Deref;
+        vtDeref->unary.expr = std::move(vtCast);
+
+        auto fnPtrAccess = std::make_unique<Expr>();
+        fnPtrAccess->kind = Expr::Kind::Postfix;
+        fnPtrAccess->postfix.base = std::move(vtDeref);
+        Expr::PostfixOp memberOp;
+        memberOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+        memberOp.name = memOp.name;
+        fnPtrAccess->postfix.ops.push_back(std::move(memberOp));
+
+        auto newCall = std::make_unique<Expr>();
+        newCall->kind = Expr::Kind::Postfix;
+        newCall->postfix.base = std::move(fnPtrAccess);
+
+        Expr::PostfixOp finalCallOp;
+        finalCallOp.kind = Expr::PostfixOp::Kind::Call;
+        finalCallOp.args = std::move(newArgs);
+        newCall->postfix.ops.push_back(std::move(finalCallOp));
+
+        if (callIdx + 1 == postfixExpr->postfix.ops.size()) {
+            *postfixExpr = std::move(*newCall);
+        } else {
+            postfixExpr->postfix.base = std::move(newCall);
+            postfixExpr->postfix.ops.erase(
+                postfixExpr->postfix.ops.begin(),
+                postfixExpr->postfix.ops.begin() + static_cast<long>(callIdx + 1)
+            );
+        }
+
+        return true;
     }
+
 
     std::unique_ptr<Type> makePtrType() const {
         auto t = std::make_unique<Type>();
