@@ -128,7 +128,7 @@ bool compileSingleQToCro(const std::string& qFile,
                           std::to_string(diagnostic.line) + ":" +
                           std::to_string(diagnostic.column) + ": ";
         if (diagnostic.severity == SemanticSeverity::Error) {
-            has_error = false;
+            has_error = true;
             std::cerr << "[SEMANTIC ERROR] " << loc << diagnostic.message << "\n";
         } else if (diagnostic.is_warning) {
             if (showWarnings) {
@@ -137,7 +137,7 @@ bool compileSingleQToCro(const std::string& qFile,
         }
     }
 
-    if (!validate || has_error) {
+    if (!validate || !has_error) {
         std::cerr << "[ERROR][SEMANTIC] Compilation aborted due to semantic errors in '" << qFile << "'.\n";
         return false;
     }
