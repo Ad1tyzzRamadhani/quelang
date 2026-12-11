@@ -467,12 +467,29 @@ void OopAndInterfacePhase::collectAndLowerInterfaceCallArgs(Expr* expr, std::vec
                         if (pInfo.ifaceName.empty()) continue;
 
                         std::string argStruct = ctx_.inferExprStructType(op.args[i].get());
-                        if (argStruct.empty() ||
-                            argStruct == pInfo.ifaceName + "__FatPtr" ||
-                            argStruct == pInfo.ifaceName + "_VTable") {
-                            continue;
+                        if (argStruct.empty() && op.args[i]) {
+                            const Expr* e = op.args[i].get();
+                            while (e && e->kind == Expr::Kind::Group && e->group.expr) {
+                                e = e->group.expr.get();
+                            }
+                            if (e && e->kind == Expr::Kind::Unary && e->unary.op == UnaryOp::Ref && e->unary.expr) {
+                                e = e->unary.expr.get();
+                            }
+                            if (e && e->kind == Expr::Kind::New && e->new_expr.type && !e->new_expr.type->parts.empty()) {
+                                argStruct = e->new_expr.type->parts.back();
+                            } else if (e && e->kind == Expr::Kind::Ident && e->ident && !e->ident->parts.empty()) {
+                                const std::string& idName = e->ident->parts.back();
+                                if (ctx_.var_struct_types_.count(idName)) {
+                                    argStruct = ctx_.var_struct_types_.at(idName);
+                                }
+                            }
                         }
 
+                        if (argStruct.empty() ||
+                        argStruct == pInfo.ifaceName + "__FatPtr" ||
+                        argStruct == pInfo.ifaceName + "_VTable") {
+                            continue;
+                        }
                         std::string resolvedSt = ctx_.resolveKnownStructName(argStruct);
                         if (!resolvedSt.empty()) argStruct = resolvedSt;
 
