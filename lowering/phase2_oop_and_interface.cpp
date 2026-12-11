@@ -926,6 +926,14 @@ void OopAndInterfacePhase::run(FileProgram* program) {
 
     for (auto& node : program->decls) {
         if (auto func = dynamic_cast<Function*>(node.get())) {
+            if (func->name && !func->name->parts.empty()) {
+                ctx_.recordFunctionInterfaceMetadata(func->name->parts.back(), func);
+            }
+        }
+    }
+
+    for (auto& node : program->decls) {
+        if (auto func = dynamic_cast<Function*>(node.get())) {
             lowerFunction(func);
         }
     }
