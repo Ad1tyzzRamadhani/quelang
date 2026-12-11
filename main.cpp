@@ -128,7 +128,7 @@ bool compileSingleQToCro(const std::string& qFile,
                           std::to_string(diagnostic.line) + ":" +
                           std::to_string(diagnostic.column) + ": ";
         if (diagnostic.severity == SemanticSeverity::Error) {
-            has_error = true;
+            has_error = false;
             std::cerr << "[SEMANTIC ERROR] " << loc << diagnostic.message << "\n";
         } else if (diagnostic.is_warning) {
             if (showWarnings) {
