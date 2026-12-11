@@ -220,17 +220,65 @@ bool OopAndInterfacePhase::tryLowerInterfaceAssign(Expr* assignExpr, std::vector
     if (!assignExpr || assignExpr->kind != Expr::Kind::Assign || assignExpr->assign.op != AssignOp::Assign) {
         return false;
     }
-    if (!assignExpr->assign.lhs) return false;
+    if (!assignExpr->assign.lhs || !assignExpr->assign.rhs) return false;
 
     bool lhsIsPtrToFatPtr = false;
     std::string ifaceName = ctx_.resolveInterfaceFromExpr(assignExpr->assign.lhs.get(), lhsIsPtrToFatPtr);
     if (ifaceName.empty()) return false;
 
+    // Jika RHS juga merupakan ekspresi interface (misal b2 = b1), biarkan assignment pointer/nilai normal
+    bool rhsIsPtrToFatPtr = false;
+    std::string rhsIface = ctx_.resolveInterfaceFromExpr(assignExpr->assign.rhs.get(), rhsIsPtrToFatPtr);
+    if (!rhsIface.empty() && rhsIface == ifaceName) {
+        return false;
+    }
+
     std::string rhsStruct = ctx_.inferExprStructType(assignExpr->assign.rhs.get());
+    if (rhsStruct.empty()) {
+        const Expr* e = assignExpr->assign.rhs.get();
+        while (e && e->kind == Expr::Kind::Group && e->group.expr) {
+            e = e->group.expr.get();
+        }
+        if (e && e->kind == Expr::Kind::Unary && e->unary.op == UnaryOp::Ref && e->unary.expr) {
+            e = e->unary.expr.get();
+        }
+        if (e && e->kind == Expr::Kind::Ident && e->ident && !e->ident->parts.empty()) {
+            const std::string& idName = e->ident->parts.back();
+            if (ctx_.var_struct_types_.count(idName)) {
+                rhsStruct = ctx_.var_struct_types_.at(idName);
+            }
+        }
+    }
     if (rhsStruct.empty()) return false;
 
     std::string resolvedStruct = ctx_.resolveKnownStructName(rhsStruct);
     if (!resolvedStruct.empty()) rhsStruct = resolvedStruct;
+
+    if (lhsIsPtrToFatPtr) {
+        // Model eksplisit C++: Base* b; b = &d; -> buat FatPtr sementara lalu simpan alamatnya ke b
+        std::string tmpName = ctx_.nextIfaceTmpName("__iface_ptr_");
+        auto tmpBlock = ctx_.buildFatPtrTempAndAssignStmts(
+            tmpName,
+            ifaceName,
+            rhsStruct,
+            ctx_.cloneExpr(assignExpr->assign.rhs.get())
+        );
+        for (auto& s : tmpBlock->block.stmts) {
+            outStmts.push_back(std::move(s));
+        }
+
+        auto storePtrExpr = std::make_unique<Expr>();
+        storePtrExpr->kind = Expr::Kind::Assign;
+        storePtrExpr->assign.op = AssignOp::Assign;
+        storePtrExpr->assign.lhs = ctx_.cloneExpr(assignExpr->assign.lhs.get());
+        storePtrExpr->assign.rhs = ctx_.makeRefExpr(tmpName);
+
+        auto stStore = std::make_unique<Stmt>();
+        stStore->kind = Stmt::Kind::ExprStmt;
+        stStore->expr_stmt = std::move(storePtrExpr);
+        outStmts.push_back(std::move(stStore));
+        return true;
+    }
 
     std::unique_ptr<Expr> dataRhs = ctx_.cloneExpr(assignExpr->assign.rhs.get());
     if (!ctx_.isExprAlreadyPointer(dataRhs.get())) {
@@ -243,7 +291,7 @@ bool OopAndInterfacePhase::tryLowerInterfaceAssign(Expr* assignExpr, std::vector
 
     std::unique_ptr<Expr> baseTarget = ctx_.buildFatPtrValueExpr(
         ctx_.cloneExpr(assignExpr->assign.lhs.get()),
-        lhsIsPtrToFatPtr
+        false
     );
 
     auto setData = std::make_unique<Expr>();
@@ -466,6 +514,19 @@ void OopAndInterfacePhase::collectAndLowerInterfaceCallArgs(Expr* expr, std::vec
                         const auto& pInfo = it->second[i];
                         if (pInfo.ifaceName.empty()) continue;
 
+                        bool argIsPtrToFatPtr = false;
+                        std::string argIface = ctx_.resolveInterfaceFromExpr(op.args[i].get(), argIsPtrToFatPtr);
+                        if (!argIface.empty() && argIface == pInfo.ifaceName) {
+                            if (pInfo.isPtr && !argIsPtrToFatPtr && op.args[i]) {
+                                auto refE = std::make_unique<Expr>();
+                                refE->kind = Expr::Kind::Unary;
+                                refE->unary.op = UnaryOp::Ref;
+                                refE->unary.expr = std::move(op.args[i]);
+                                op.args[i] = std::move(refE);
+                            }
+                            continue;
+                        }
+
                         std::string argStruct = ctx_.inferExprStructType(op.args[i].get());
                         if (argStruct.empty() && op.args[i]) {
                             const Expr* e = op.args[i].get();
@@ -486,10 +547,11 @@ void OopAndInterfacePhase::collectAndLowerInterfaceCallArgs(Expr* expr, std::vec
                         }
 
                         if (argStruct.empty() ||
-                        argStruct == pInfo.ifaceName + "__FatPtr" ||
-                        argStruct == pInfo.ifaceName + "_VTable") {
+                            argStruct == pInfo.ifaceName + "__FatPtr" ||
+                            argStruct == pInfo.ifaceName + "_VTable") {
                             continue;
                         }
+
                         std::string resolvedSt = ctx_.resolveKnownStructName(argStruct);
                         if (!resolvedSt.empty()) argStruct = resolvedSt;
 
@@ -779,6 +841,20 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
             std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
             for (auto& it : stmt->var_decl.items) {
                 ctx_.recordVarStructType(it.name, stmt->var_decl.type.get());
+                if (it.init) {
+                    std::vector<std::unique_ptr<Stmt>> assignInitStmts;
+                    auto syntheticAssign = std::make_unique<Expr>();
+                    syntheticAssign->kind = Expr::Kind::Assign;
+                    syntheticAssign->assign.op = AssignOp::Assign;
+                    syntheticAssign->assign.lhs = ctx_.makeIdentExpr(it.name, false);
+                    syntheticAssign->assign.rhs = ctx_.cloneExpr(it.init.get());
+                    if (tryLowerInterfaceAssign(syntheticAssign.get(), assignInitStmts)) {
+                        for (auto& s : assignInitStmts) {
+                            suffixCtorCalls.push_back(std::move(s));
+                        }
+                        it.init.reset();
+                    }
+                }
                 if (it.init) {
                     lowerExpr(it.init.get());
                     collectAndLowerInterfaceCallArgs(it.init.get(), prefix);
