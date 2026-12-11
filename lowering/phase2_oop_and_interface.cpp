@@ -847,6 +847,11 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
 
 void OopAndInterfacePhase::lowerFunction(Function* func) {
     if (!func) return;
+
+    if (func->name && !func->name->parts.empty()) {
+        ctx_.recordFunctionInterfaceMetadata(func->name->parts.back(), func);
+    }
+    
     for (const auto& p : func->params) {
         ctx_.recordVarStructType(p.name, p.type.get());
     }
