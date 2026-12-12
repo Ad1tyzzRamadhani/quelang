@@ -81,6 +81,7 @@ struct LoweringContext {
     std::unordered_map<std::string, std::string> var_struct_types_;
     std::unordered_map<std::string, std::string> func_return_struct_types_;
     std::unordered_map<std::string, std::string> pointer_struct_vars_;
+    std::unordered_map<std::string, Type*> funcptr_types_;
 
     void reset();
 
