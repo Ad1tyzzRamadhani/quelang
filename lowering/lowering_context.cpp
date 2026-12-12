@@ -86,6 +86,184 @@ size_t LoweringContext::arrayElemCount(const Type* t) const {
     return n;
 }
 
+namespace {
+std::unique_ptr<Expr> makeIntLiteralExpr(int v) {
+    auto e = std::make_unique<Expr>();
+    e->kind = Expr::Kind::Literal;
+    e->literal = std::make_unique<Literal>();
+    e->literal->kind = Literal::Kind::Number;
+    e->literal->value = std::to_string(v);
+    return e;
+}
+
+std::unique_ptr<Stmt> makeAssignIndexStmt(
+    const Expr* target,
+    const std::string& idxVarName,
+    std::unique_ptr<Expr> rhsExpr,
+    const LoweringContext& ctx
+) {
+    auto lhs = std::make_unique<Expr>();
+    lhs->kind = Expr::Kind::Postfix;
+    lhs->postfix.base = ctx.cloneExpr(target);
+
+    Expr::PostfixOp idxOp;
+    idxOp.kind = Expr::PostfixOp::Kind::Index;
+    idxOp.index = ctx.makeIdentExpr(idxVarName, false);
+    lhs->postfix.ops.push_back(std::move(idxOp));
+
+    auto assignExpr = std::make_unique<Expr>();
+    assignExpr->kind = Expr::Kind::Assign;
+    assignExpr->assign.op = AssignOp::Assign;
+    assignExpr->assign.lhs = std::move(lhs);
+    assignExpr->assign.rhs = std::move(rhsExpr);
+
+    auto st = std::make_unique<Stmt>();
+    st->kind = Stmt::Kind::ExprStmt;
+    st->expr_stmt = std::move(assignExpr);
+    return st;
+}
+
+std::unique_ptr<Stmt> makeIncVarStmt(const std::string& varName, const LoweringContext& ctx) {
+    auto addExpr = std::make_unique<Expr>();
+    addExpr->kind = Expr::Kind::Binary;
+    addExpr->binary.op = BinaryOp::Add;
+    addExpr->binary.lhs = ctx.makeIdentExpr(varName, false);
+    addExpr->binary.rhs = makeIntLiteralExpr(1);
+
+    auto assignExpr = std::make_unique<Expr>();
+    assignExpr->kind = Expr::Kind::Assign;
+    assignExpr->assign.op = AssignOp::Assign;
+    assignExpr->assign.lhs = ctx.makeIdentExpr(varName, false);
+    assignExpr->assign.rhs = std::move(addExpr);
+
+    auto st = std::make_unique<Stmt>();
+    st->kind = Stmt::Kind::ExprStmt;
+    st->expr_stmt = std::move(assignExpr);
+    return st;
+}
+} // namespace
+
+std::unique_ptr<Stmt> LoweringContext::lowerArrayStreamToWhile(const Stmt* streamStmt) {
+    auto outBlock = std::make_unique<Stmt>();
+    outBlock->kind = Stmt::Kind::Block;
+    if (!streamStmt || streamStmt->kind != Stmt::Kind::ArrayStream || !streamStmt->array_stream.target) {
+        return outBlock;
+    }
+
+    std::string idxVar = "__stream_idx_" + std::to_string(stream_counter_++);
+
+    // int __stream_idx_K = 0;
+    VarDecl idxDecl;
+    idxDecl.type = makeNamedValueType("int");
+    VarDecl::Item idxItem;
+    idxItem.name = idxVar;
+    idxItem.init = makeIntLiteralExpr(0);
+    idxDecl.items.push_back(std::move(idxItem));
+
+    auto idxDeclStmt = std::make_unique<Stmt>();
+    idxDeclStmt->kind = Stmt::Kind::VarDecl;
+    idxDeclStmt->var_decl = std::move(idxDecl);
+    outBlock->block.stmts.push_back(std::move(idxDeclStmt));
+
+    const Expr* targetExpr = streamStmt->array_stream.target.get();
+
+    for (const auto& srcPtr : streamStmt->array_stream.sources) {
+        if (!srcPtr) continue;
+
+        // Jika sumber berupa array literal dengan ukuran yang diketahui
+        if (srcPtr->kind == Expr::Kind::ArrayLiteral && !srcPtr->array_items.empty()) {
+            size_t n = srcPtr->array_items.size();
+            std::string innerVar = "__stream_i_" + std::to_string(stream_counter_++);
+
+            VarDecl iDecl;
+            iDecl.type = makeNamedValueType("int");
+            VarDecl::Item iItem;
+            iItem.name = innerVar;
+            iItem.init = makeIntLiteralExpr(0);
+            iDecl.items.push_back(std::move(iItem));
+
+            auto iDeclStmt = std::make_unique<Stmt>();
+            iDeclStmt->kind = Stmt::Kind::VarDecl;
+            iDeclStmt->var_decl = std::move(iDecl);
+            outBlock->block.stmts.push_back(std::move(iDeclStmt));
+
+            // Kemas item array literal ke variabel sementara agar bisa diindeks di loop while
+            std::string arrTmp = "__stream_arr_" + std::to_string(stream_counter_++);
+            VarDecl arrDecl;
+            arrDecl.type = makeNamedValueType("ptr");
+            VarDecl::Item arrItem;
+            arrItem.name = arrTmp;
+            arrItem.init = cloneExpr(srcPtr.get());
+            arrDecl.items.push_back(std::move(arrItem));
+
+            auto arrDeclStmt = std::make_unique<Stmt>();
+            arrDeclStmt->kind = Stmt::Kind::VarDecl;
+            arrDeclStmt->var_decl = std::move(arrDecl);
+            outBlock->block.stmts.push_back(std::move(arrDeclStmt));
+
+            auto cond = std::make_unique<Expr>();
+            cond->kind = Expr::Kind::Binary;
+            cond->binary.op = BinaryOp::Lt;
+            cond->binary.lhs = makeIdentExpr(innerVar, false);
+            cond->binary.rhs = makeIntLiteralExpr(static_cast<int>(n));
+
+            auto srcElem = std::make_unique<Expr>();
+            srcElem->kind = Expr::Kind::Postfix;
+            srcElem->postfix.base = makeIdentExpr(arrTmp, false);
+            Expr::PostfixOp srcIdxOp;
+            srcIdxOp.kind = Expr::PostfixOp::Kind::Index;
+            srcIdxOp.index = makeIdentExpr(innerVar, false);
+            srcElem->postfix.ops.push_back(std::move(srcIdxOp));
+
+            auto body = std::make_unique<Stmt>();
+            body->kind = Stmt::Kind::Block;
+            body->block.stmts.push_back(makeAssignIndexStmt(targetExpr, idxVar, std::move(srcElem), *this));
+            body->block.stmts.push_back(makeIncVarStmt(idxVar, *this));
+            body->block.stmts.push_back(makeIncVarStmt(innerVar, *this));
+
+            auto whileSt = std::make_unique<Stmt>();
+            whileSt->kind = Stmt::Kind::While;
+            whileSt->while_stmt.cond = std::move(cond);
+            whileSt->while_stmt.body = std::move(body);
+            outBlock->block.stmts.push_back(std::move(whileSt));
+        } else {
+            // Nilai / pointer tunggal (seperti &l, &p): jalankan sekali lewat while (cond)
+            std::string doneVar = "__stream_once_" + std::to_string(stream_counter_++);
+            VarDecl dDecl;
+            dDecl.type = makeNamedValueType("int");
+            VarDecl::Item dItem;
+            dItem.name = doneVar;
+            dItem.init = makeIntLiteralExpr(0);
+            dDecl.items.push_back(std::move(dItem));
+
+            auto dDeclStmt = std::make_unique<Stmt>();
+            dDeclStmt->kind = Stmt::Kind::VarDecl;
+            dDeclStmt->var_decl = std::move(dDecl);
+            outBlock->block.stmts.push_back(std::move(dDeclStmt));
+
+            auto cond = std::make_unique<Expr>();
+            cond->kind = Expr::Kind::Binary;
+            cond->binary.op = BinaryOp::Lt;
+            cond->binary.lhs = makeIdentExpr(doneVar, false);
+            cond->binary.rhs = makeIntLiteralExpr(1);
+
+            auto body = std::make_unique<Stmt>();
+            body->kind = Stmt::Kind::Block;
+            body->block.stmts.push_back(makeAssignIndexStmt(targetExpr, idxVar, cloneExpr(srcPtr.get()), *this));
+            body->block.stmts.push_back(makeIncVarStmt(idxVar, *this));
+            body->block.stmts.push_back(makeIncVarStmt(doneVar, *this));
+
+            auto whileSt = std::make_unique<Stmt>();
+            whileSt->kind = Stmt::Kind::While;
+            whileSt->while_stmt.cond = std::move(cond);
+            whileSt->while_stmt.body = std::move(body);
+            outBlock->block.stmts.push_back(std::move(whileSt));
+        }
+    }
+
+    return outBlock;
+}
+
 void LoweringContext::collectUnionFields(UnionDef* un, const std::string& mangledName) {
     if (!un) return;
     auto& list = union_fields_[mangledName];
