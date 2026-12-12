@@ -57,6 +57,55 @@ void ExceptionPhase::injectErrSlotInExpr(Expr* expr, const std::string& slotName
         case Expr::Kind::Postfix: {
             injectErrSlotInExpr(expr->postfix.base.get(), slotName);
 
+            for (auto& op : expr->postfix.ops) {
+                for (auto& arg : op.args) {
+                    injectErrSlotInExpr(arg.get(), slotName);
+                }
+                if (op.index) {
+                    injectErrSlotInExpr(op.index.get(), slotName);
+                }
+                if (op.kind == Expr::PostfixOp::Kind::Call) {
+                    op.args.push_back(ctx_.makeRefExpr(slotName));
+                }
+            }
+            break;
+        }
+        case Expr::Kind::Group:
+            injectErrSlotInExpr(expr->group.expr.get(), slotName);
+            break;
+        case Expr::Kind::Unary:
+        case Expr::Kind::Move:
+            injectErrSlotInExpr(expr->unary.expr.get(), slotName);
+            break;
+        case Expr::Kind::Binary:
+            injectErrSlotInExpr(expr->binary.lhs.get(), slotName);
+            injectErrSlotInExpr(expr->binary.rhs.get(), slotName);
+            break;
+        case Expr::Kind::Assign:
+            injectErrSlotInExpr(expr->assign.lhs.get(), slotName);
+            injectErrSlotInExpr(expr->assign.rhs.get(), slotName);
+            break;
+        case Expr::Kind::Ternary:
+            injectErrSlotInExpr(expr->ternary.cond.get(), slotName);
+            injectErrSlotInExpr(expr->ternary.then_expr.get(), slotName);
+            injectErrSlotInExpr(expr->ternary.else_expr.get(), slotName);
+            break;
+        case Expr::Kind::Cast:
+            injectErrSlotInExpr(expr->cast.base.get(), slotName);
+            break;
+        default:
+            break;
+    }
+}
+
+
+/*void ExceptionPhase::injectErrSlotInExpr(Expr* expr, const std::string& slotName) {
+    if (!expr) return;
+
+    switch (expr->kind) {
+        case Expr::Kind::Postfix: {
+            injectErrSlotInExpr(expr->postfix.base.get(), slotName);
+
             for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
                 auto& op = expr->postfix.ops[i];
                 for (auto& arg : op.args) {
@@ -128,7 +177,7 @@ void ExceptionPhase::injectErrSlotInExpr(Expr* expr, const std::string& slotName
         default:
             break;
     }
-}
+}*/
 
 bool ExceptionPhase::consumeTryAndInjectSlot(Expr* expr, const std::string& slotName) {
     if (!expr) return false;
