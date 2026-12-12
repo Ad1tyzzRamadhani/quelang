@@ -704,12 +704,12 @@ std::unique_ptr<StructDef> ParseState::parseStructDef(Visibility visibility) {
 
     st->name = parseQualifiedName();
 
-    if (match(TokenType::LPAREN)) {
+    if (match(TokenType::COLON)) {
         st->base = parseQualifiedName();
-        consume(
+        /*consume(
             TokenType::RPAREN,
             "expected ')' after base interface name in struct declaration"
-        );
+        );*/
     }
 
     consume(
