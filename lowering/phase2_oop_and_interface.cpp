@@ -930,6 +930,30 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
         case Stmt::Kind::Wipe:
             lowerExpr(stmt->wipe_stmt.expr.get());
             break;
+        case Stmt::Kind::ArrayStream: {
+            std::vector<std::unique_ptr<Stmt>> prefix;
+            if (stmt->array_stream.target) {
+                lowerExpr(stmt->array_stream.target.get());
+                collectAndLowerInterfaceCallArgs(stmt->array_stream.target.get(), prefix);
+            }
+            for (auto& src : stmt->array_stream.sources) {
+                if (src) {
+                    lowerExpr(src.get());
+                    collectAndLowerInterfaceCallArgs(src.get(), prefix);
+                }
+            }
+            if (!prefix.empty()) {
+                auto blk = std::make_unique<Stmt>();
+                blk->kind = Stmt::Kind::Block;
+                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+                auto streamStmt = std::make_unique<Stmt>();
+                streamStmt->kind = Stmt::Kind::ArrayStream;
+                streamStmt->array_stream = std::move(stmt->array_stream);
+                blk->block.stmts.push_back(std::move(streamStmt));
+                *stmt = std::move(*blk);
+            }
+            break;
+        }
         case Stmt::Kind::ThrowStmt:
             lowerExpr(stmt->throw_stmt.expr.get());
             break;
