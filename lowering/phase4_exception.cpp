@@ -21,6 +21,23 @@ void ExceptionPhase::injectErrSlotInExpr(Expr* expr, const std::string& slotName
         case Expr::Kind::Postfix: {
             injectErrSlotInExpr(expr->postfix.base.get(), slotName);
 
+            bool isThrowingFuncPtrBase = false;
+            if (expr->postfix.base &&
+                expr->postfix.base->kind == Expr::Kind::Ident &&
+                expr->postfix.base->ident &&
+                !expr->postfix.base->ident->parts.empty()) {
+                const std::string& baseName = expr->postfix.base->ident->parts.back();
+                auto it = ctx_.funcptr_types.find(baseName);
+                if (it != ctx_.funcptr_types.end() && it->second) {
+                    for (const auto& mod : it->second->modifiers) {
+                        if (mod.kind == TypeModifier::Kind::FuncPtr && mod.throws_type != nullptr) {
+                            isThrowingFuncPtrBase = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
             for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
                 auto& op = expr->postfix.ops[i];
                 for (auto& arg : op.args) {
@@ -36,11 +53,32 @@ void ExceptionPhase::injectErrSlotInExpr(Expr* expr, const std::string& slotName
                         expr->postfix.base->kind == Expr::Kind::Ident &&
                         expr->postfix.base->ident &&
                         !expr->postfix.base->ident->parts.empty()) {
-                        isThrowingCall = ctx_.throwing_functions.count(expr->postfix.base->ident->parts.back()) > 0;
+                        const std::string& fnName = expr->postfix.base->ident->parts.back();
+                        isThrowingCall = (ctx_.throwing_functions.count(fnName) > 0) || isThrowingFuncPtrBase;
                     } else if (i > 0) {
                         const auto& prev = expr->postfix.ops[i - 1];
                         if (!prev.name.empty()) {
                             isThrowingCall = ctx_.throwing_functions.count(prev.name) > 0;
+                        }
+                        if (!isThrowingCall && expr->postfix.base &&
+                            expr->postfix.base->kind == Expr::Kind::Ident &&
+                            expr->postfix.base->ident &&
+                            !expr->postfix.base->ident->parts.empty()) {
+                            std::string chainKey = expr->postfix.base->ident->parts.back();
+                            for (size_t k = 0; k < i; ++k) {
+                                if (!expr->postfix.ops[k].name.empty()) {
+                                    chainKey += "." + expr->postfix.ops[k].name;
+                                }
+                            }
+                            auto it = ctx_.funcptr_types.find(chainKey);
+                            if (it != ctx_.funcptr_types.end() && it->second) {
+                                for (const auto& mod : it->second->modifiers) {
+                                    if (mod.kind == TypeModifier::Kind::FuncPtr && mod.throws_type != nullptr) {
+                                        isThrowingCall = true;
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                     if (isThrowingCall) {
@@ -142,20 +180,62 @@ void ExceptionPhase::lowerExpr(Expr* expr) {
         case Expr::Kind::Postfix: {
             lowerExpr(expr->postfix.base.get());
 
-            bool isThrowingCall = false;
+            bool isThrowingFuncPtrBase = false;
             if (expr->postfix.base &&
+                expr->postfix.base->kind == Expr::Kind::Ident &&
+                expr->postfix.base->ident &&
+                !expr->postfix.base->ident->parts.empty()) {
+                const std::string& baseName = expr->postfix.base->ident->parts.back();
+                auto it = ctx_.funcptr_types.find(baseName);
+                if (it != ctx_.funcptr_types.end() && it->second) {
+                    for (const auto& mod : it->second->modifiers) {
+                        if (mod.kind == TypeModifier::Kind::FuncPtr && mod.throws_type != nullptr) {
+                            isThrowingFuncPtrBase = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            bool isThrowingCall = isThrowingFuncPtrBase;
+            if (!isThrowingCall &&
+                expr->postfix.base &&
                 expr->postfix.base->kind == Expr::Kind::Ident &&
                 expr->postfix.base->ident &&
                 !expr->postfix.base->ident->parts.empty()) {
                 isThrowingCall = ctx_.throwing_functions.count(expr->postfix.base->ident->parts.back()) > 0;
             }
 
-            for (auto& op : expr->postfix.ops) {
+            for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
+                auto& op = expr->postfix.ops[i];
                 for (auto& arg : op.args) lowerExpr(arg.get());
                 if (op.index) lowerExpr(op.index.get());
-                if (op.kind == Expr::PostfixOp::Kind::Call && isThrowingCall) {
-                    op.args.push_back(ctx_.makeNullLiteral());
-                    isThrowingCall = false;
+                if (op.kind == Expr::PostfixOp::Kind::Call) {
+                    bool callThrows = isThrowingCall;
+                    if (!callThrows && i > 0 && expr->postfix.base &&
+                        expr->postfix.base->kind == Expr::Kind::Ident &&
+                        expr->postfix.base->ident &&
+                        !expr->postfix.base->ident->parts.empty()) {
+                        std::string chainKey = expr->postfix.base->ident->parts.back();
+                        for (size_t k = 0; k < i; ++k) {
+                            if (!expr->postfix.ops[k].name.empty()) {
+                                chainKey += "." + expr->postfix.ops[k].name;
+                            }
+                        }
+                        auto it = ctx_.funcptr_types.find(chainKey);
+                        if (it != ctx_.funcptr_types.end() && it->second) {
+                            for (const auto& mod : it->second->modifiers) {
+                                if (mod.kind == TypeModifier::Kind::FuncPtr && mod.throws_type != nullptr) {
+                                    callThrows = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (callThrows) {
+                        op.args.push_back(ctx_.makeNullLiteral());
+                        isThrowingCall = false;
+                    }
                 }
             }
             break;
@@ -217,6 +297,14 @@ void ExceptionPhase::lowerStmt(Stmt* stmt) {
             break;
         case Stmt::Kind::VarDecl:
             for (auto& it : stmt->var_decl.items) {
+                if (stmt->var_decl.type) {
+                    for (const auto& mod : stmt->var_decl.type->modifiers) {
+                        if (mod.kind == TypeModifier::Kind::FuncPtr) {
+                            ctx_.funcptr_types[it.name] = stmt->var_decl.type.get();
+                            break;
+                        }
+                    }
+                }
                 lowerExpr(it.init.get());
                 for (auto& a : it.args) lowerExpr(a.get());
             }
@@ -437,6 +525,17 @@ void ExceptionPhase::lowerStmt(Stmt* stmt) {
 void ExceptionPhase::lowerFunction(Function* func) {
     if (!func) return;
     bool was_throws = func->is_throws && func->throws_type;
+
+    for (const auto& p : func->params) {
+        if (p.type) {
+            for (const auto& mod : p.type->modifiers) {
+                if (mod.kind == TypeModifier::Kind::FuncPtr) {
+                    ctx_.funcptr_types[p.name] = p.type.get();
+                    break;
+                }
+            }
+        }
+    }
 
     if (was_throws) {
         Function::Param errorParam;
