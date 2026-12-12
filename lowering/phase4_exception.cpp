@@ -8,6 +8,9 @@ bool isThrowingFuncPtrType(const Type* t) {
         if (mod.kind == TypeModifier::Kind::FuncPtr && mod.throws_type != nullptr) {
             return true;
         }
+        if (mod.func_return && isThrowingFuncPtrType(mod.func_return.get())) {
+            return true;
+        }
     }
     return false;
 }
