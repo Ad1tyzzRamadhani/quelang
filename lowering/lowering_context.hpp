@@ -103,6 +103,7 @@ struct LoweringContext {
     std::unique_ptr<Expr> createDefaultReturnExpr(const Type* retType) const;
     size_t sizeofRaw(const std::string& name, bool isPtr, std::unordered_set<std::string>& seen) const;
     size_t sizeofType(const Type* t) const;
+    std::unique_ptr<Stmt> lowerArrayStreamToWhile(const Stmt* streamStmt);
 
     std::string resolveKnownStructName(const std::string& candidate) const;
     std::string resolveUnqualifiedInNs(const std::string& name) const;
