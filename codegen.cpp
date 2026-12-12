@@ -1054,6 +1054,186 @@ void emitGlobalVar(VarDecl* varDecl) {
                 }
                 break;
             case Stmt::Kind::ArrayStream: {
+                std::string targetReg = emitExpr(stmt->array_stream.target.get());
+                std::string targetType = getExprType(stmt->array_stream.target.get());
+
+                std::string elemType = "i8";
+                int targetArrayLen = -1;
+                if (targetType.rfind("[", 0) == 0) {
+                    size_t bracketPos = targetType.find(']');
+                    if (bracketPos != std::string::npos) {
+                        std::string lenStr = targetType.substr(1, bracketPos - 1);
+                        elemType = targetType.substr(bracketPos + 1);
+                        try {
+                            targetArrayLen = std::stoi(lenStr);
+                        } catch (...) {
+                            targetArrayLen = -1;
+                        }
+                    }
+                }
+
+                std::string sentinelVal = (elemType == "ptr") ? "null" : "0";
+
+                std::string offsetReg = freshTemp();
+                out_ << "    " << offsetReg << " = alloca i32\n";
+
+                // Cari offset awal: untuk i8 cari null-terminator, untuk tipe lain mulai dari 0
+                if (elemType == "i8") {
+                    std::string scanIndex = freshTemp();
+                    out_ << "    " << scanIndex << " = alloca i32\n";
+                    out_ << "    store i32 0, " << scanIndex << "\n";
+
+                    std::string scanCond = freshTemp(true) + "_append_scan_cond";
+                    std::string scanBody = freshTemp(true) + "_append_scan_body";
+                    std::string scanEnd  = freshTemp(true) + "_append_scan_end";
+
+                    out_ << "    jmp " << scanCond << "\n";
+                    out_ << scanCond << ":\n";
+                    std::string curScan = freshTemp();
+                    std::string scanElemAddr = freshTemp();
+                    std::string scanChar = freshTemp();
+                    out_ << "    " << curScan << " = load i32 " << scanIndex << "\n";
+                    out_ << "    " << scanElemAddr << " = elem addr " << elemType << " " << targetReg << ", " << curScan << "\n";
+                    out_ << "    " << scanChar << " = load " << elemType << " " << scanElemAddr << "\n";
+
+                    std::string isNotEnd = freshTemp();
+                    out_ << "    " << isNotEnd << " = ne " << elemType << " " << scanChar << ", " << sentinelVal << "\n";
+                    out_ << "    br_if " << isNotEnd << ", " << scanBody << ", " << scanEnd << "\n";
+
+                    out_ << scanBody << ":\n";
+                    std::string nextScan = freshTemp();
+                    out_ << "    " << nextScan << " = add i32 " << curScan << ", 1\n";
+                    out_ << "    store i32 " << nextScan << ", " << scanIndex << "\n";
+                    out_ << "    jmp " << scanCond << "\n";
+
+                    out_ << scanEnd << ":\n";
+                    std::string finalScanPos = freshTemp();
+                    out_ << "    " << finalScanPos << " = load i32 " << scanIndex << "\n";
+                    out_ << "    store i32 " << finalScanPos << ", " << offsetReg << "\n";
+                } else {
+                    out_ << "    store i32 0, " << offsetReg << "\n";
+                }
+
+                for (const auto& srcExpr : stmt->array_stream.sources) {
+                    if (!srcExpr) continue;
+
+                    std::string srcVal = emitExpr(srcExpr.get());
+                    std::string srcType = getExprType(srcExpr.get());
+
+                    bool isStringLiteral = (srcExpr->kind == Expr::Kind::Literal &&
+                                            srcExpr->literal &&
+                                            srcExpr->literal->kind == Literal::Kind::String);
+
+                    bool isRefToArray = (srcExpr->kind == Expr::Kind::Unary &&
+                                         srcExpr->unary.op == UnaryOp::Ref &&
+                                         srcType.rfind("[", 0) == 0);
+
+                    if (isStringLiteral && elemType == "i8") {
+                        std::string strContent = srcExpr->literal->value;
+                        for (size_t i = 0; i < strContent.size(); ++i) {
+                            std::string currentOffset = freshTemp();
+                            std::string destAddr = freshTemp();
+
+                            out_ << "    " << currentOffset << " = load i32 " << offsetReg << "\n";
+                            out_ << "    " << destAddr << " = elem addr " << elemType << " " << targetReg << ", " << currentOffset << "\n";
+                            out_ << "    store " << elemType << " '" << escapeString(std::string(1, strContent[i])) << "', " << destAddr << "\n";
+
+                            std::string newOffset = freshTemp();
+                            out_ << "    " << newOffset << " = add i32 " << currentOffset << ", 1\n";
+                            out_ << "    store i32 " << newOffset << ", " << offsetReg << "\n";
+                        }
+                    } else if (srcType.rfind("[", 0) == 0 || isRefToArray) {
+                        // Sumber berupa array [N]T: salin elemen satu per satu
+                        int srcLen = 0;
+                        std::string srcElemType = elemType;
+                        size_t bPos = srcType.find(']');
+                        if (srcType.rfind("[", 0) == 0 && bPos != std::string::npos) {
+                            srcLen = std::stoi(srcType.substr(1, bPos - 1));
+                            srcElemType = srcType.substr(bPos + 1);
+                        }
+
+                        std::string srcIndexReg = freshTemp();
+                        out_ << "    " << srcIndexReg << " = alloca i32\n";
+                        out_ << "    store i32 0, " << srcIndexReg << "\n";
+
+                        std::string loopCondLabel = freshTemp(true) + "_append_arr_cond";
+                        std::string loopBodyLabel = freshTemp(true) + "_append_arr_body";
+                        std::string loopEndLabel  = freshTemp(true) + "_append_arr_end";
+
+                        out_ << "    jmp " << loopCondLabel << "\n";
+                        out_ << loopCondLabel << ":\n";
+
+                        std::string currentSrcIdx = freshTemp();
+                        std::string inBounds = freshTemp();
+                        out_ << "    " << currentSrcIdx << " = load i32 " << srcIndexReg << "\n";
+                        out_ << "    " << inBounds << " = lt i32 " << currentSrcIdx << ", " << srcLen << "\n";
+                        out_ << "    br_if " << inBounds << ", " << loopBodyLabel << ", " << loopEndLabel << "\n";
+
+                        out_ << loopBodyLabel << ":\n";
+                        std::string srcElemAddr = freshTemp();
+                        std::string loadedItem = freshTemp();
+                        out_ << "    " << srcElemAddr << " = elem addr " << srcElemType << " " << srcVal << ", " << currentSrcIdx << "\n";
+                        out_ << "    " << loadedItem << " = load " << srcElemType << " " << srcElemAddr << "\n";
+
+                        std::string currentDestOffset = freshTemp();
+                        std::string destAddr = freshTemp();
+                        out_ << "    " << currentDestOffset << " = load i32 " << offsetReg << "\n";
+                        out_ << "    " << destAddr << " = elem addr " << elemType << " " << targetReg << ", " << currentDestOffset << "\n";
+                        out_ << "    store " << elemType << " " << loadedItem << ", " << destAddr << "\n";
+
+                        std::string newDestOffset = freshTemp();
+                        out_ << "    " << newDestOffset << " = add i32 " << currentDestOffset << ", 1\n";
+                        out_ << "    store i32 " << newDestOffset << ", " << offsetReg << "\n";
+
+                        std::string newSrcIndex = freshTemp();
+                        out_ << "    " << newSrcIndex << " = add i32 " << currentSrcIdx << ", 1\n";
+                        out_ << "    store i32 " << newSrcIndex << ", " << srcIndexReg << "\n";
+
+                        out_ << "    jmp " << loopCondLabel << "\n";
+
+                        out_ << loopEndLabel << ":\n";
+                    } else {
+                        // Nilai tunggal (termasuk pointer/alamat tunggal seperti &l, &p, atau nilai scalar)
+                        std::string currentOffset = freshTemp();
+                        std::string destAddr = freshTemp();
+
+                        out_ << "    " << currentOffset << " = load i32 " << offsetReg << "\n";
+                        out_ << "    " << destAddr << " = elem addr " << elemType << " " << targetReg << ", " << currentOffset << "\n";
+                        out_ << "    store " << elemType << " " << srcVal << ", " << destAddr << "\n";
+
+                        std::string newOffset = freshTemp();
+                        out_ << "    " << newOffset << " = add i32 " << currentOffset << ", 1\n";
+                        out_ << "    store i32 " << newOffset << ", " << offsetReg << "\n";
+                    }
+                }
+
+                // Tutup dengan sentinel hanya untuk buffer string i8 jika masih muat
+                if (elemType == "i8") {
+                    std::string finalOffset = freshTemp();
+                    out_ << "    " << finalOffset << " = load i32 " << offsetReg << "\n";
+                    if (targetArrayLen > 0) {
+                        std::string canTerm = freshTemp();
+                        std::string termOkLabel = freshTemp(true) + "_str_term_ok";
+                        std::string termSkipLabel = freshTemp(true) + "_str_term_skip";
+                        out_ << "    " << canTerm << " = lt i32 " << finalOffset << ", " << targetArrayLen << "\n";
+                        out_ << "    br_if " << canTerm << ", " << termOkLabel << ", " << termSkipLabel << "\n";
+                        out_ << termOkLabel << ":\n";
+                        std::string endAddr = freshTemp();
+                        out_ << "    " << endAddr << " = elem addr " << elemType << " " << targetReg << ", " << finalOffset << "\n";
+                        out_ << "    store " << elemType << " 0, " << endAddr << "\n";
+                        out_ << "    jmp " << termSkipLabel << "\n";
+                        out_ << termSkipLabel << ":\n";
+                    } else {
+                        std::string endAddr = freshTemp();
+                        out_ << "    " << endAddr << " = elem addr " << elemType << " " << targetReg << ", " << finalOffset << "\n";
+                        out_ << "    store " << elemType << " 0, " << endAddr << "\n";
+                    }
+                }
+                break;
+            }
+
+
+            /*case Stmt::Kind::ArrayStream: {
                 // 1. Dapatkan register alokasi stack target di sisi kiri (lvalue)
                 std::string targetReg = emitExpr(stmt->array_stream.target.get());
                 
@@ -1196,7 +1376,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                     out_ << "    store " << elemType << " 0, " << endAddr << "\n";
                 }
                 break;
-            }
+            }*/
 
             case Stmt::Kind::ExprStmt:
                 if (stmt->expr_stmt) {
