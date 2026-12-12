@@ -29,6 +29,7 @@ void LoweringContext::reset() {
     var_struct_types_.clear();
     func_return_struct_types_.clear();
     pointer_struct_vars_.clear();
+    funcptr_types_.clear();
 }
 
 std::string LoweringContext::nextErrVarName() {
