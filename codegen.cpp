@@ -18,6 +18,7 @@ public:
         functionReturnTypes_.clear();
         structDefinitions_.clear();
         pointerStructTypes_.clear();
+        referenceVars_.clear();
 
         if(!nostd) {
         functionReturnTypes_["__panic"] = "void";
@@ -63,6 +64,7 @@ private:
     std::vector<std::unordered_map<std::string, std::string>> scopeTypes_;
     std::unordered_map<std::string, std::string> paramElementTypes_;
     std::unordered_map<std::string, std::string> symbolElementTypes_;
+    std::unordered_map<std::string, bool> referenceVars_;
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
 
     std::ostringstream out_;
@@ -81,6 +83,41 @@ private:
     };
 
     std::unordered_map<std::string, StructInfo> structDefinitions_;
+
+    bool isReferenceType(Type* type) const {
+        if (!type) return false;
+        for (const auto& mod : type->modifiers) {
+            if (mod.kind == TypeModifier::Kind::Reference) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool isReferenceVar(const std::string& name) const {
+        auto it = referenceVars_.find(name);
+        return it != referenceVars_.end() && it->second;
+    }
+
+    std::string getReferencePointeeType(const std::string& name) const {
+        if (symbolElementTypes_.count(name) && !symbolElementTypes_.at(name).empty()) {
+            return symbolElementTypes_.at(name);
+        }
+        if (paramElementTypes_.count(name) && !paramElementTypes_.at(name).empty()) {
+            return paramElementTypes_.at(name);
+        }
+        return "i32";
+    }
+
+    std::string loadReferenceTargetAddr(const std::string& name) {
+        std::string varReg, varType;
+        if (lookupVar(name, varReg, varType)) {
+            std::string loadedPtr = freshTemp();
+            out_ << "    " << loadedPtr << " = load ptr " << varReg << "\n";
+            return loadedPtr;
+        }
+        return "%" + name;
+    }
 
     std::string freshTemp(bool s = false) {
         if(s) return "t" + std::to_string(tempCounter_++);
@@ -404,7 +441,10 @@ private:
             }
 
             std::string varReg, varType;
-            if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
+            if (!baseName.empty() && isReferenceVar(baseName)) {
+                curReg = loadReferenceTargetAddr(baseName);
+                curType = getReferencePointeeType(baseName);
+            } else if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
                 if (!resolveStructTypeName(varType).empty()) {
                     curReg = varReg;
                     curType = resolveStructTypeName(varType);
@@ -499,6 +539,9 @@ private:
             case Expr::Kind::Ident:
                 if (expr->ident && !expr->ident->parts.empty()) {
                     std::string varName = expr->ident->parts.back();
+                    if (isReferenceVar(varName)) {
+                        return getReferencePointeeType(varName);
+                    }
                     if (symbolTypes_.find(varName) != symbolTypes_.end()) {
                         return symbolTypes_[varName];
                     }
@@ -530,7 +573,9 @@ private:
                 if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident &&
                     unwrappedBase->ident && !unwrappedBase->ident->parts.empty()) {
                     std::string baseName = unwrappedBase->ident->parts.back();
-                    if (symbolTypes_.find(baseName) != symbolTypes_.end()) {
+                    if (isReferenceVar(baseName)) {
+                        currentType = getReferencePointeeType(baseName);
+                    } else if (symbolTypes_.find(baseName) != symbolTypes_.end()) {
                         currentType = symbolTypes_[baseName];
                     } else if (paramTypes_.find(baseName) != paramTypes_.end()) {
                         currentType = paramTypes_[baseName];
@@ -811,6 +856,7 @@ private:
             paramTypes_[p.name] = pType;
             std::string elemT = getElementType(p.type.get());
             paramElementTypes_[p.name] = elemT;
+            referenceVars_[p.name] = isReferenceType(p.type.get());
             scopes_.back()[p.name] = "%" + p.name;
             scopeTypes_.back()[p.name] = pType;
             recordPointerStructType(p.name, p.type.get());
@@ -995,6 +1041,8 @@ void emitGlobalVar(VarDecl* varDecl) {
                     symbolTypes_[item.name] = t;
                     std::string elemT = getElementType(stmt->var_decl.type.get());
                     symbolElementTypes_[item.name] = elemT;
+                    bool isRef = isReferenceType(stmt->var_decl.type.get());
+                    referenceVars_[item.name] = isRef;
                     recordPointerStructType(item.name, stmt->var_decl.type.get());
 
                     std::string reg = "%" + item.name + "_" + std::to_string(tempCounter_++);
@@ -1037,7 +1085,34 @@ void emitGlobalVar(VarDecl* varDecl) {
                     } else {
                         out_ << "    " << reg << " = alloca " << t << "\n";
                         if (item.init && item.init->kind != Expr::Kind::StructInit) {
-                            std::string valRes = emitExpr(item.init.get());
+                            std::string valRes;
+                            if (isRef) {
+                                Expr* initExpr = unwrapGroup(item.init.get());
+                                if (initExpr && initExpr->kind == Expr::Kind::Unary &&
+                                    initExpr->unary.op == UnaryOp::Ref && initExpr->unary.expr) {
+                                    valRes = emitExpr(initExpr);
+                                } else if (initExpr && initExpr->kind == Expr::Kind::Ident &&
+                                           initExpr->ident && !initExpr->ident->parts.empty()) {
+                                    std::string srcName = initExpr->ident->parts.back();
+                                    if (isReferenceVar(srcName)) {
+                                        valRes = loadReferenceTargetAddr(srcName);
+                                    } else {
+                                        std::string srcReg, srcType;
+                                        if (lookupVar(srcName, srcReg, srcType)) {
+                                            valRes = srcReg;
+                                        } else if (globalTypes_.count(srcName)) {
+                                            valRes = freshTemp();
+                                            out_ << "    " << valRes << " = global addr @" << srcName << "\n";
+                                        } else {
+                                            valRes = "%" + srcName;
+                                        }
+                                    }
+                                } else {
+                                    valRes = emitExpr(item.init.get());
+                                }
+                            } else {
+                                valRes = emitExpr(item.init.get());
+                            }
                             out_ << "    store " << t << " " << valRes << ", " << reg << "\n";
                         }
                     }
@@ -1231,152 +1306,6 @@ void emitGlobalVar(VarDecl* varDecl) {
                 }
                 break;
             }
-
-
-            /*case Stmt::Kind::ArrayStream: {
-                // 1. Dapatkan register alokasi stack target di sisi kiri (lvalue)
-                std::string targetReg = emitExpr(stmt->array_stream.target.get());
-                
-                std::string targetType = getExprType(stmt->array_stream.target.get());
-                std::string elemType = "i8"; 
-                if (targetType.rfind("[", 0) == 0) {
-                    size_t bracketPos = targetType.find("]");
-                    if (bracketPos != std::string::npos) {
-                        elemType = targetType.substr(bracketPos + 1);
-                    }
-                }
-
-                // 2. OTOMATIS CARI OFFSET TERAKHIR (Appending State):
-                // Alih-alih selalu mulai dari 0, kita hitung posisi null-terminator ('\0') 
-                // yang sudah ada di dalam buffer target agar bisa menyambung (append).
-                std::string offsetReg = freshTemp();
-                out_ << "    " << offsetReg << " = alloca i32\n";
-                
-                // Cari panjang string saat ini di buffer target (inline strlen)
-                std::string scanIndex = freshTemp();
-                out_ << "    " << scanIndex << " = alloca i32\n";
-                out_ << "    store i32 0, " << scanIndex << "\n";
-
-                std::string scanCond = freshTemp(true) + "_append_scan_cond";
-                std::string scanBody = freshTemp(true) + "_append_scan_body";
-                std::string scanEnd  = freshTemp(true) + "_append_scan_end";
-
-                out_ << "    jmp " << scanCond << "\n";
-                out_ << scanCond << ":\n";
-                std::string curScan = freshTemp();
-                std::string scanElemAddr = freshTemp();
-                std::string scanChar = freshTemp();
-                out_ << "    " << curScan << " = load i32 " << scanIndex << "\n";
-                out_ << "    " << scanElemAddr << " = elem addr " << elemType << " " << targetReg << ", " << curScan << "\n";
-                out_ << "    " << scanChar << " = load " << elemType << " " << scanElemAddr << "\n";
-                
-                std::string isNotEnd = freshTemp();
-                out_ << "    " << isNotEnd << " = ne " << elemType << " " << scanChar << ", 0\n";
-                out_ << "    br_if " << isNotEnd << ", " << scanBody << ", " << scanEnd << "\n";
-
-                out_ << scanBody << ":\n";
-                std::string nextScan = freshTemp();
-                out_ << "    " << nextScan << " = add i32 " << curScan << ", 1\n";
-                out_ << "    store i32 " << nextScan << ", " << scanIndex << "\n";
-                out_ << "    jmp " << scanCond << "\n";
-
-                out_ << scanEnd << ":\n";
-                // Simpan posisi akhir penemuan null-terminator sebagai offset awal penyalinan baru
-                std::string finalScanPos = freshTemp();
-                out_ << "    " << finalScanPos << " = load i32 " << scanIndex << "\n";
-                out_ << "    store i32 " << finalScanPos << ", " << offsetReg << "\n";
-
-                // 3. Proses penyalinan sumber (sources) dilanjutkan mulai dari offset tersebut
-                for (const auto& srcExpr : stmt->array_stream.sources) {
-                    std::string srcVal = emitExpr(srcExpr.get());
-                    std::string srcType = getExprType(srcExpr.get());
-                    
-                    bool isStringLiteral = (srcExpr->kind == Expr::Kind::Literal && 
-                                            srcExpr->literal && 
-                                            srcExpr->literal->kind == Literal::Kind::String);
-
-                    if (isStringLiteral && elemType == "i8") {
-                        std::string strContent = srcExpr->literal->value;
-                        for (size_t i = 0; i < strContent.size(); ++i) {
-                            std::string currentOffset = freshTemp();
-                            std::string destAddr = freshTemp();
-                            
-                            out_ << "    " << currentOffset << " = load i32 " << offsetReg << "\n";
-                            out_ << "    " << destAddr << " = elem addr " << elemType << " " << targetReg << ", " << currentOffset << "\n";
-                            out_ << "    store " << elemType << " '" << strContent[i] << "', " << destAddr << "\n";
-                            
-                            std::string newOffset = freshTemp();
-                            out_ << "    " << newOffset << " = add i32 " << currentOffset << ", 1\n";
-                            out_ << "    store i32 " << newOffset << ", " << offsetReg << "\n";
-                        }
-                    } 
-                    else if (srcType == "ptr" || srcType.rfind("[", 0) == 0) {
-                        std::string srcIndexReg = freshTemp();
-                        out_ << "    " << srcIndexReg << " = alloca i32\n";
-                        out_ << "    store i32 0, " << srcIndexReg << "\n";
-
-                        std::string loopCondLabel = freshTemp(true) + "_append_ptr_cond";
-                        std::string loopBodyLabel = freshTemp(true) + "_append_ptr_body";
-                        std::string loopEndLabel  = freshTemp(true) + "_append_ptr_end";
-
-                        out_ << "    jmp " << loopCondLabel << "\n";
-                        out_ << loopCondLabel << ":\n";
-                        
-                        std::string currentSrcIdx = freshTemp();
-                        std::string srcElemAddr = freshTemp();
-                        out_ << "    " << currentSrcIdx << " = load i32 " << srcIndexReg << "\n";
-                        out_ << "    " << srcElemAddr << " = elem addr " << elemType << " " << srcVal << ", " << currentSrcIdx << "\n";
-                        
-                        std::string charVal = freshTemp();
-                        out_ << "    " << charVal << " = load " << elemType << " " << srcElemAddr << "\n";
-                        
-                        std::string isNotZero = freshTemp();
-                        out_ << "    " << isNotZero << " = ne " << elemType << " " << charVal << ", 0\n";
-                        out_ << "    br_if " << isNotZero << ", " << loopBodyLabel << ", " << loopEndLabel << "\n";
-
-                        out_ << loopBodyLabel << ":\n";
-                        std::string currentDestOffset = freshTemp();
-                        std::string destAddr = freshTemp();
-                        out_ << "    " << currentDestOffset << " = load i32 " << offsetReg << "\n";
-                        out_ << "    " << destAddr << " = elem addr " << elemType << " " << targetReg << ", " << currentDestOffset << "\n";
-                        out_ << "    store " << elemType << " " << charVal << ", " << destAddr << "\n";
-
-                        std::string newDestOffset = freshTemp();
-                        out_ << "    " << newDestOffset << " = add i32 " << currentDestOffset << ", 1\n";
-                        out_ << "    store i32 " << newDestOffset << ", " << offsetReg << "\n";
-
-                        std::string newSrcIndex = freshTemp();
-                        out_ << "    " << newSrcIndex << " = add i32 " << currentSrcIdx << ", 1\n";
-                        out_ << "    store i32 " << newSrcIndex << ", " << srcIndexReg << "\n";
-                        
-                        out_ << "    jmp " << loopCondLabel << "\n";
-
-                        out_ << loopEndLabel << ":\n";
-                    } 
-                    else {
-                        std::string currentOffset = freshTemp();
-                        std::string destAddr = freshTemp();
-                        
-                        out_ << "    " << currentOffset << " = load i32 " << offsetReg << "\n";
-                        out_ << "    " << destAddr << " = elem addr " << elemType << " " << targetReg << ", " << currentOffset << "\n";
-                        out_ << "    store " << elemType << " " << srcVal << ", " << destAddr << "\n";
-                        
-                        std::string newOffset = freshTemp();
-                        out_ << "    " << newOffset << " = add i32 " << currentOffset << ", 1\n";
-                        out_ << "    store i32 " << newOffset << ", " << offsetReg << "\n";
-                    }
-                }
-
-                // 4. Tutup selalu dengan null terminator (0) di ujung akhir
-                if (elemType == "i8") {
-                    std::string finalOffset = freshTemp();
-                    std::string endAddr = freshTemp();
-                    out_ << "    " << finalOffset << " = load i32 " << offsetReg << "\n";
-                    out_ << "    " << endAddr << " = elem addr " << elemType << " " << targetReg << ", " << finalOffset << "\n";
-                    out_ << "    store " << elemType << " 0, " << endAddr << "\n";
-                }
-                break;
-            }*/
 
             case Stmt::Kind::ExprStmt:
                 if (stmt->expr_stmt) {
@@ -1629,6 +1558,16 @@ void emitGlobalVar(VarDecl* varDecl) {
                     if (!expr->ident->parts.empty()) {
                         std::string varName = expr->ident->parts.back();
                         std::string varReg, varType;
+                        if (isReferenceVar(varName)) {
+                            std::string targetAddr = loadReferenceTargetAddr(varName);
+                            std::string pointeeType = getReferencePointeeType(varName);
+                            if (pointeeType.rfind("[", 0) == 0 || structDefinitions_.count(pointeeType) > 0) {
+                                return targetAddr;
+                            }
+                            std::string loadRes = freshTemp();
+                            out_ << "    " << loadRes << " = load " << pointeeType << " " << targetAddr << "\n";
+                            return loadRes;
+                        }
                         if (paramTypes_.find(varName) != paramTypes_.end()) {
                             return "%" + varName;
                         }
@@ -1851,7 +1790,10 @@ void emitGlobalVar(VarDecl* varDecl) {
                             std::string currentReg = "%" + baseName;
                             std::string currentType = "i32";
                             std::string varReg, varType;
-                            if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
+                            if (!baseName.empty() && isReferenceVar(baseName)) {
+                                currentReg = loadReferenceTargetAddr(baseName);
+                                currentType = getReferencePointeeType(baseName);
+                            } else if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
                                 currentReg = varReg;
                                 currentType = varType;
                             } else if (!baseName.empty() && symbolTypes_.find(baseName) != symbolTypes_.end()) {
@@ -1953,7 +1895,10 @@ void emitGlobalVar(VarDecl* varDecl) {
                             std::string currentReg = "%" + baseName;
                             std::string currentType = "i32";
                             std::string varReg, varType;
-                            if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
+                            if (!baseName.empty() && isReferenceVar(baseName)) {
+                                currentReg = loadReferenceTargetAddr(baseName);
+                                currentType = getReferencePointeeType(baseName);
+                            } else if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
                                 currentReg = varReg;
                                 currentType = varType;
                             } else if (!baseName.empty() && symbolTypes_.find(baseName) != symbolTypes_.end()) {
@@ -1981,13 +1926,6 @@ void emitGlobalVar(VarDecl* varDecl) {
                                     op.kind == Expr::PostfixOp::Kind::Arrow ||
                                     op.kind == Expr::PostfixOp::Kind::SafeArrow) {
                                     std::string segStruct = currentType;
-                                    /*if ((op.kind == Expr::PostfixOp::Kind::Arrow || op.kind == Expr::PostfixOp::Kind::SafeArrow) &&
-                                        currentType == "ptr" && pointerStructTypes_.count(baseName)) {
-                                        std::string ptrVal = freshTemp();
-                                        out_ << "    " << ptrVal << " = load ptr " << currentReg << "\n";
-                                        currentReg = ptrVal;
-                                        segStruct = pointerStructTypes_[baseName];
-                                    }*/
                                     if (currentType == "ptr" && pointerStructTypes_.count(baseName)) {
                                         segStruct = pointerStructTypes_[baseName];
                                         currentType = segStruct;
@@ -2034,13 +1972,6 @@ void emitGlobalVar(VarDecl* varDecl) {
                             }
 
                             std::string targetStruct = currentType;
-                            /*if ((lastOp.kind == Expr::PostfixOp::Kind::Arrow || lastOp.kind == Expr::PostfixOp::Kind::SafeArrow) &&
-                                currentType == "ptr" && pointerStructTypes_.count(baseName)) {
-                                std::string ptrVal = freshTemp();
-                                out_ << "    " << ptrVal << " = load ptr " << currentReg << "\n";
-                                currentReg = ptrVal;
-                                targetStruct = pointerStructTypes_[baseName];
-                            }*/
                             if (currentType == "ptr" && pointerStructTypes_.count(baseName)) {
                                 targetStruct = pointerStructTypes_[baseName];
                                 currentType = targetStruct;
@@ -2077,8 +2008,15 @@ void emitGlobalVar(VarDecl* varDecl) {
                         return rhsVal;
                     }
 
-                    std::string varReg, varType = "i32";
                     std::string lhsName = expr->assign.lhs->ident->parts.back();
+                    if (isReferenceVar(lhsName)) {
+                        std::string targetAddr = loadReferenceTargetAddr(lhsName);
+                        std::string pointeeType = getReferencePointeeType(lhsName);
+                        out_ << "    store " << pointeeType << " " << rhsVal << ", " << targetAddr << "\n";
+                        return rhsVal;
+                    }
+
+                    std::string varReg, varType = "i32";
                     if (symbolTypes_.find(lhsName) != symbolTypes_.end()) {
                         varType = symbolTypes_[lhsName];
                     }
@@ -2158,6 +2096,9 @@ void emitGlobalVar(VarDecl* varDecl) {
                         }
                         if (!target->ident->parts.empty()) {
                             std::string varName = target->ident->parts.back();
+                            if (isReferenceVar(varName)) {
+                                return loadReferenceTargetAddr(varName);
+                            }
                             std::string varReg, varType;
                             if (lookupVar(varName, varReg, varType)) {
                                 // Kembalikan langsung register alloca/slot tanpa me-load isinya
@@ -2222,7 +2163,19 @@ void emitGlobalVar(VarDecl* varDecl) {
                 std::string currentReg = "%" + baseName;
                 std::string currentType = "i32";
                 std::string varReg, varType;
-                if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
+                if (!baseName.empty() && isReferenceVar(baseName)) {
+                    std::string targetAddr = loadReferenceTargetAddr(baseName);
+                    std::string pointeeType = getReferencePointeeType(baseName);
+                    if (pointeeType.rfind("[", 0) == 0 || structDefinitions_.count(pointeeType) > 0) {
+                        currentReg = targetAddr;
+                        currentType = pointeeType;
+                    } else {
+                        std::string loadedVal = freshTemp();
+                        out_ << "    " << loadedVal << " = load " << pointeeType << " " << targetAddr << "\n";
+                        currentReg = loadedVal;
+                        currentType = pointeeType;
+                    }
+                } else if (!baseName.empty() && lookupVar(baseName, varReg, varType)) {
                     currentReg = varReg;
                     currentType = varType;
                 } else if (!baseName.empty() && symbolTypes_.find(baseName) != symbolTypes_.end()) {
@@ -2245,26 +2198,6 @@ void emitGlobalVar(VarDecl* varDecl) {
                     currentReg = emitExpr(unwrappedBase);
                     currentType = getExprType(unwrappedBase);
                 }
-
-                /*std::cerr << "[TRACE Postfix] unwrappedBase=" << (unwrappedBase ? static_cast<int>(unwrappedBase->kind) : -1)
-                          << " | baseName='" << baseName << "'"
-                          << " | lookupFound=" << (!baseName.empty() && lookupVar(baseName, varReg, varType))
-                          << " | varReg='" << varReg << "'"
-                          << " | varType='" << varType << "'"
-                          << " | opsCount=" << expr->postfix.ops.size() << "\n";*/
-                /*if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident && unwrappedBase->ident) {
-                    std::cerr << "    ident parts: ";
-                    for (const auto& p : unwrappedBase->ident->parts) {
-                        std::cerr << "[" << p << "] ";
-                    }
-                    std::cerr << "is_abs=" << unwrappedBase->ident->is_absolute << "\n";
-                }
-                for (size_t idx = 0; idx < expr->postfix.ops.size(); ++idx) {
-                    const auto& o = expr->postfix.ops[idx];
-                    std::cerr << "    op[" << idx << "] kind=" << static_cast<int>(o.kind)
-                              << " name='" << o.name << "' args=" << o.args.size() << "\n";
-                }*/
-
 
                 if (currentType == "ptr" && !expr->postfix.ops.empty() &&
                     expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
@@ -2315,55 +2248,6 @@ void emitGlobalVar(VarDecl* varDecl) {
 
     currentReg = callRes;
     currentType = retType;
-
-
-                    /*if (op.kind == Expr::PostfixOp::Kind::Call) {
-                        bool isMethodCall = (i > 0) && (
-                            expr->postfix.ops[i - 1].kind == Expr::PostfixOp::Kind::MemberAccess ||
-                            expr->postfix.ops[i - 1].kind == Expr::PostfixOp::Kind::Arrow ||
-                            expr->postfix.ops[i - 1].kind == Expr::PostfixOp::Kind::SafeArrow
-                        );
-
-                        std::vector<std::string> argVals;
-                        if (isMethodCall) {
-                            argVals.push_back(currentReg);
-                        }
-                        //for (const auto& arg : op.args) {
-                            //argVars.push_back(emitExpr(arg.get()));
-                    //}
-                        
-                        for (size_t a = 0; a < op.args.size(); ++a) {
-                            std::string emittedArg = emitExpr(op.args[a].get());
-                            /*std::cerr << "    [ARG " << a << "] kind="
-                                      << (op.args[a] ? static_cast<int>(op.args[a]->kind) : -1)
-                                      << " -> '" << emittedArg << "'\n";
-                            argVals.push_back(emittedArg);
-                        }
-
-                        std::string funcName = baseName;
-                        if (isMethodCall) {
-                            std::string structName = resolveStructTypeName(currentType);
-                            if (structName.empty()) structName = currentType;
-                            funcName = structName + "_" + expr->postfix.ops[i - 1].name;
-                        }
-
-                        std::string retType = "i32";
-                        if (functionReturnTypes_.find(funcName) != functionReturnTypes_.end()) {
-                            retType = functionReturnTypes_[funcName];
-                        }
-
-                        std::string callRes = freshTemp();
-                        if (retType != "void")
-                            out_ << "    " << callRes << " = call " << retType << " @" << funcName << "(";
-                        else
-                            out_ << "    call " << retType << " @" << funcName << "(";
-                        for (size_t a = 0; a < argVals.size(); ++a) {
-                            out_ << argVals[a];
-                            if (a + 1 < argVals.size()) out_ << ", ";
-                        }
-                        out_ << ")\n";
-                        currentReg = callRes;
-                        currentType = retType; */
                     } else if (op.kind == Expr::PostfixOp::Kind::Index) {
                         std::string indexVal = emitExpr(op.index.get());
                         std::string elemType = getIndexElemType(baseName, currentType);
