@@ -152,27 +152,40 @@ std::unique_ptr<Stmt> LoweringContext::lowerArrayStreamToWhile(const Stmt* strea
         return outBlock;
     }
 
-    std::string idxVar = "__stream_idx_" + std::to_string(stream_counter_++);
-
-    // int __stream_idx_K = 0;
-    VarDecl idxDecl;
-    idxDecl.type = makeNamedValueType("int");
-    VarDecl::Item idxItem;
-    idxItem.name = idxVar;
-    idxItem.init = makeIntLiteralExpr(0);
-    idxDecl.items.push_back(std::move(idxItem));
-
-    auto idxDeclStmt = std::make_unique<Stmt>();
-    idxDeclStmt->kind = Stmt::Kind::VarDecl;
-    idxDeclStmt->var_decl = std::move(idxDecl);
-    outBlock->block.stmts.push_back(std::move(idxDeclStmt));
-
     const Expr* targetExpr = streamStmt->array_stream.target.get();
+
+    std::string targetKey;
+    if (targetExpr->kind == Expr::Kind::Ident && targetExpr->ident && !targetExpr->ident->parts.empty()) {
+        targetKey = targetExpr->ident->parts.back();
+    } else {
+        targetKey = "__stream_expr_" + std::to_string(stream_counter_++);
+    }
+
+    std::string idxVar;
+    auto existingIdx = stream_target_idx_vars_.find(targetKey);
+    if (existingIdx == stream_target_idx_vars_.end()) {
+        idxVar = "__stream_idx_" + std::to_string(stream_counter_++);
+        stream_target_idx_vars_[targetKey] = idxVar;
+
+        // int __stream_idx_K = 0; (hanya sekali per target)
+        VarDecl idxDecl;
+        idxDecl.type = makeNamedValueType("int");
+        VarDecl::Item idxItem;
+        idxItem.name = idxVar;
+        idxItem.init = makeIntLiteralExpr(0);
+        idxDecl.items.push_back(std::move(idxItem));
+
+        auto idxDeclStmt = std::make_unique<Stmt>();
+        idxDeclStmt->kind = Stmt::Kind::VarDecl;
+        idxDeclStmt->var_decl = std::move(idxDecl);
+        outBlock->block.stmts.push_back(std::move(idxDeclStmt));
+    } else {
+        idxVar = existingIdx->second;
+    }
 
     for (const auto& srcPtr : streamStmt->array_stream.sources) {
         if (!srcPtr) continue;
 
-        // Jika sumber berupa array literal dengan ukuran yang diketahui
         if (srcPtr->kind == Expr::Kind::ArrayLiteral && !srcPtr->array_items.empty()) {
             size_t n = srcPtr->array_items.size();
             std::string innerVar = "__stream_i_" + std::to_string(stream_counter_++);
@@ -189,7 +202,6 @@ std::unique_ptr<Stmt> LoweringContext::lowerArrayStreamToWhile(const Stmt* strea
             iDeclStmt->var_decl = std::move(iDecl);
             outBlock->block.stmts.push_back(std::move(iDeclStmt));
 
-            // Kemas item array literal ke variabel sementara agar bisa diindeks di loop while
             std::string arrTmp = "__stream_arr_" + std::to_string(stream_counter_++);
             VarDecl arrDecl;
             arrDecl.type = makeNamedValueType("ptr");
@@ -229,7 +241,6 @@ std::unique_ptr<Stmt> LoweringContext::lowerArrayStreamToWhile(const Stmt* strea
             whileSt->while_stmt.body = std::move(body);
             outBlock->block.stmts.push_back(std::move(whileSt));
         } else {
-            // Nilai / pointer tunggal (seperti &l, &p): jalankan sekali lewat while (cond)
             std::string doneVar = "__stream_once_" + std::to_string(stream_counter_++);
             VarDecl dDecl;
             dDecl.type = makeNamedValueType("int");
@@ -265,6 +276,7 @@ std::unique_ptr<Stmt> LoweringContext::lowerArrayStreamToWhile(const Stmt* strea
 
     return outBlock;
 }
+
 
 void LoweringContext::collectUnionFields(UnionDef* un, const std::string& mangledName) {
     if (!un) return;
