@@ -1121,13 +1121,22 @@ void emitGlobalVar(VarDecl* varDecl) {
             }
 
             case Stmt::Kind::Return:
-                if (stmt->return_values) {
-                    std::string val = emitExpr(stmt->return_values.get());
-                    out_ << "    ret " << val << "\n";
-                } else {
-                    out_ << "    ret void\n";
-                }
-                break;
+    if (stmt->return_values) {
+        Expr* retExpr = unwrapGroup(stmt->return_values.get());
+        std::string val;
+        if (retExpr && retExpr->kind == Expr::Kind::Ident &&
+            retExpr->ident && !retExpr->ident->parts.empty() &&
+            isReferenceVar(retExpr->ident->parts.back())) {
+            val = loadReferenceTargetAddr(retExpr->ident->parts.back());
+        } else {
+            val = emitExpr(stmt->return_values.get());
+        }
+        out_ << "    ret " << val << "\n";
+    } else {
+        out_ << "    ret void\n";
+    }
+    break;
+
             case Stmt::Kind::ArrayStream: {
                 std::string targetReg = emitExpr(stmt->array_stream.target.get());
                 std::string targetType = getExprType(stmt->array_stream.target.get());
