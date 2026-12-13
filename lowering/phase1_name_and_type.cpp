@@ -203,6 +203,12 @@ void NameAndTypePhase::resolveStmtNs(Stmt* stmt) {
         case Stmt::Kind::ExprStmt:
             resolveExprNs(stmt->expr_stmt.get());
             break;
+        case Stmt::Kind::ArrayStream:
+            auto lowered = ctx_.lowerArrayStreamToWhile(stmt);
+            if (lowered) {
+                *stmt = std::move(*lowered);
+            }
+            break;
         case Stmt::Kind::If:
             resolveExprNs(stmt->if_stmt.cond.get());
             if (stmt->if_stmt.then_block) resolveStmtNs(stmt->if_stmt.then_block.get());
