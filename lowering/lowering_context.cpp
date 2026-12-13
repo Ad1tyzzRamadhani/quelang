@@ -18,6 +18,7 @@ void LoweringContext::reset() {
     ns_vars_.clear();
     ns_all_symbols_.clear();
     local_scopes_.clear();
+    stream_target_idx_vars_.clear();
     func_param_ifaces_.clear();
     func_return_iface_types_.clear();
     struct_fields_.clear();
