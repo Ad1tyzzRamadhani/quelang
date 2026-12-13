@@ -240,7 +240,7 @@ void NameAndTypePhase::resolveStmtNs(Stmt* stmt) {
         case Stmt::Kind::Wipe:
             resolveExprNs(stmt->wipe_stmt.expr.get());
             break;
-        case Stmt::Kind::ArrayStream:
+        case Stmt::Kind::ArrayStream: {
             resolveExprNs(stmt->array_stream.target.get());
             for (auto& src : stmt->array_stream.sources) resolveExprNs(src.get());
             auto lowered = ctx_.lowerArrayStreamToWhile(stmt);
@@ -248,6 +248,7 @@ void NameAndTypePhase::resolveStmtNs(Stmt* stmt) {
                 *stmt = std::move(*lowered);
             }
             break;
+        }
         default:
             break;
     }
