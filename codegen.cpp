@@ -16,6 +16,9 @@ public:
         symbolTypes_.clear();
         paramTypes_.clear();
         functionReturnTypes_.clear();
+        functionReturnIsRef_.clear();
+        functionParamIsRef_.clear();
+        functionParamPointeeTypes_.clear();
         structDefinitions_.clear();
         pointerStructTypes_.clear();
         referenceVars_.clear();
@@ -57,6 +60,9 @@ private:
     std::unordered_map<std::string, std::string> paramTypes_;
     std::unordered_map<std::string, std::string> globalTypes_;
     std::unordered_map<std::string, std::string> functionReturnTypes_; // Melacak tipe return fungsi secara dinamis
+    std::unordered_map<std::string, bool> functionReturnIsRef_;
+    std::unordered_map<std::string, std::vector<bool>> functionParamIsRef_;
+    std::unordered_map<std::string, std::vector<std::string>> functionParamPointeeTypes_;
     std::vector<std::string> loopCondLabels_;
     std::vector<std::string> loopEndLabels_;
     std::unordered_map<std::string, std::string> pointerStructTypes_;
@@ -117,6 +123,43 @@ private:
             return loadedPtr;
         }
         return "%" + name;
+    }
+
+    std::string emitArgForParam(Expr* argExpr, bool expectsRef) {
+        if (!argExpr) return "0";
+        Expr* unwrapped = unwrapGroup(argExpr);
+
+        if (expectsRef) {
+            if (unwrapped->kind == Expr::Kind::Unary && unwrapped->unary.op == UnaryOp::Ref) {
+                return emitExpr(unwrapped);
+            }
+            if (unwrapped->kind == Expr::Kind::Ident && unwrapped->ident) {
+                if (unwrapped->ident->is_absolute) {
+                    std::string globalName = flattenQualifiedName(unwrapped->ident.get());
+                    std::string addrRes = freshTemp();
+                    out_ << "    " << addrRes << " = global addr @" << globalName << "\n";
+                    return addrRes;
+                }
+                if (!unwrapped->ident->parts.empty()) {
+                    std::string varName = unwrapped->ident->parts.back();
+                    if (isReferenceVar(varName)) {
+                        return loadReferenceTargetAddr(varName);
+                    }
+                    std::string varReg, varType;
+                    if (lookupVar(varName, varReg, varType)) {
+                        return varReg;
+                    }
+                    if (globalTypes_.count(varName)) {
+                        std::string addrRes = freshTemp();
+                        out_ << "    " << addrRes << " = global addr @" << varName << "\n";
+                        return addrRes;
+                    }
+                    return "%" + varName;
+                }
+            }
+        }
+
+        return emitExpr(argExpr);
     }
 
     std::string freshTemp(bool s = false) {
@@ -585,8 +628,17 @@ private:
                 }
 
 
-                for (const auto& op : expr->postfix.ops) {
-                    if (op.kind == Expr::PostfixOp::Kind::Index) {
+                for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
+                    const auto& op = expr->postfix.ops[i];
+                    if (op.kind == Expr::PostfixOp::Kind::Call) {
+                        if (i == 0 && !baseName.empty()) {
+                            if (functionReturnIsRef_.count(baseName) && functionReturnIsRef_[baseName]) {
+                                currentType = "ptr";
+                            } else if (functionReturnTypes_.count(baseName)) {
+                                currentType = functionReturnTypes_[baseName];
+                            }
+                        }
+                    } else if (op.kind == Expr::PostfixOp::Kind::Index) {
                         currentType = getIndexElemType(baseName, currentType);
                     } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess || 
                                op.kind == Expr::PostfixOp::Kind::Arrow || 
@@ -775,6 +827,7 @@ private:
         std::string name = decl->name ? decl->name->parts.back() : "unknown";
         std::string retType = emitType(decl->return_types.get());
         functionReturnTypes_[name] = retType; // Daftarkan return type extern
+        functionReturnIsRef_[name] = isReferenceType(decl->return_types.get());
         
         out_ << "extern def " << retType << " " << name << "(";
         for (size_t i = 0; i < decl->params.size(); ++i) {
@@ -834,15 +887,33 @@ private:
     void emitFunction(Function* func) {
         std::string retType = emitType(func->return_types.get());
         std::string name = qualifyName(func->name.get(), "AnonymousFunction");
+        bool retIsRef = isReferenceType(func->return_types.get());
         
         // Simpan return type fungsi untuk keperluan pemanggilan dinamis (call)
         functionReturnTypes_[name] = retType;
+        functionReturnIsRef_[name] = retIsRef;
         if (func->name && !func->name->parts.empty()) {
             functionReturnTypes_[func->name->parts.back()] = retType;
+            functionReturnIsRef_[func->name->parts.back()] = retIsRef;
+        }
+
+        std::vector<bool> paramRefFlags;
+        std::vector<std::string> paramPointeeTypes;
+        for (const auto& p : func->params) {
+            paramRefFlags.push_back(isReferenceType(p.type.get()));
+            paramPointeeTypes.push_back(getElementType(p.type.get()));
+        }
+        functionParamIsRef_[name] = paramRefFlags;
+        functionParamPointeeTypes_[name] = paramPointeeTypes;
+        if (func->name && !func->name->parts.empty()) {
+            functionParamIsRef_[func->name->parts.back()] = paramRefFlags;
+            functionParamPointeeTypes_[func->name->parts.back()] = paramPointeeTypes;
         }
 
         tempCounter_ = 0;
         paramTypes_.clear();
+        paramElementTypes_.clear();
+        referenceVars_.clear();
         scopes_.clear();
         scopeTypes_.clear();
         scopes_.push_back({});
@@ -1733,12 +1804,13 @@ void emitGlobalVar(VarDecl* varDecl) {
             }
             
             case Expr::Kind::Assign: {
+                Expr* lhsExpr = unwrapGroup(expr->assign.lhs.get());
                 std::string rhsVal = emitExpr(expr->assign.rhs.get());
 
-                if (expr->assign.lhs->kind == Expr::Kind::Unary &&
-                    expr->assign.lhs->unary.op == UnaryOp::Deref) {
+                if (lhsExpr && lhsExpr->kind == Expr::Kind::Unary &&
+                    lhsExpr->unary.op == UnaryOp::Deref) {
 
-                    Expr* innerExpr = expr->assign.lhs->unary.expr.get();
+                    Expr* innerExpr = lhsExpr->unary.expr.get();
                     std::string ptrAddrReg;
 
                     if (innerExpr->kind == Expr::Kind::Ident && innerExpr->ident && !innerExpr->ident->parts.empty()) {
@@ -1769,7 +1841,7 @@ void emitGlobalVar(VarDecl* varDecl) {
 
                 // Tangani Compound Assignment (+=, -=, *=, /=, %=)
                 if (expr->assign.op != AssignOp::Assign) {
-                    std::string lhsVal = emitExpr(expr->assign.lhs.get());
+                    std::string lhsVal = emitExpr(lhsExpr);
                     std::string opStr = "add";
                     switch (expr->assign.op) {
                         case AssignOp::AddEq: opStr = "add"; break;
@@ -1779,15 +1851,33 @@ void emitGlobalVar(VarDecl* varDecl) {
                         case AssignOp::ModEq: opStr = "rem"; break;
                         default: opStr = "add"; break;
                     }
-                    std::string varType = getExprType(expr->assign.lhs.get());
+                    std::string varType = getExprType(lhsExpr);
                     std::string binRes = freshTemp();
                     out_ << "    " << binRes << " = " << opStr << " " << varType << " " << lhsVal << ", " << rhsVal << "\n";
                     rhsVal = binRes;
                 }
 
+                // Penugasan ke hasil pemanggilan fungsi bertipe reference (misal (cetak(d)) = 40)
+                if (lhsExpr && lhsExpr->kind == Expr::Kind::Postfix &&
+                    !lhsExpr->postfix.ops.empty() &&
+                    lhsExpr->postfix.ops.back().kind == Expr::PostfixOp::Kind::Call) {
+                    Expr* unwrappedBase = unwrapGroup(lhsExpr->postfix.base.get());
+                    std::string fnName = "";
+                    if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident &&
+                        unwrappedBase->ident && !unwrappedBase->ident->parts.empty()) {
+                        fnName = unwrappedBase->ident->parts.back();
+                    }
+                    if (!fnName.empty() && functionReturnIsRef_.count(fnName) && functionReturnIsRef_[fnName]) {
+                        std::string targetAddr = emitExpr(lhsExpr);
+                        std::string pointeeType = getExprType(expr->assign.rhs.get());
+                        out_ << "    store " << pointeeType << " " << rhsVal << ", " << targetAddr << "\n";
+                        return rhsVal;
+                    }
+                }
+
                 // Penugasan ke elemen array / field (Postfix)
-                if (expr->assign.lhs->kind == Expr::Kind::Postfix) {
-                    auto& postfix = expr->assign.lhs->postfix;
+                if (lhsExpr && lhsExpr->kind == Expr::Kind::Postfix) {
+                    auto& postfix = lhsExpr->postfix;
                     if (!postfix.ops.empty() && postfix.ops.back().kind == Expr::PostfixOp::Kind::Index) {
                             Expr* unwrappedBase = unwrapGroup(postfix.base.get());
                             std::string baseName = "";
@@ -2008,16 +2098,16 @@ void emitGlobalVar(VarDecl* varDecl) {
                 }
 
                 // Penugasan standar ke Variabel Global atau Lokal biasa
-                if (expr->assign.lhs->kind == Expr::Kind::Ident && expr->assign.lhs->ident) {
-                    if (expr->assign.lhs->ident->is_absolute) {
-                        std::string globalName = flattenQualifiedName(expr->assign.lhs->ident.get());
+                if (lhsExpr && lhsExpr->kind == Expr::Kind::Ident && lhsExpr->ident) {
+                    if (lhsExpr->ident->is_absolute) {
+                        std::string globalName = flattenQualifiedName(lhsExpr->ident.get());
                         std::string addrRes = freshTemp();
                         out_ << "    " << addrRes << " = global addr @" << globalName << "\n";
                         out_ << "    store i32 " << rhsVal << ", " << addrRes << "\n";
                         return rhsVal;
                     }
 
-                    std::string lhsName = expr->assign.lhs->ident->parts.back();
+                    std::string lhsName = lhsExpr->ident->parts.back();
                     if (isReferenceVar(lhsName)) {
                         std::string targetAddr = loadReferenceTargetAddr(lhsName);
                         std::string pointeeType = getReferencePointeeType(lhsName);
@@ -2221,13 +2311,18 @@ void emitGlobalVar(VarDecl* varDecl) {
                     const Expr::PostfixOp* nextOp = hasNextOp ? &expr->postfix.ops[i + 1] : nullptr;
 
                     if (op.kind == Expr::PostfixOp::Kind::Call) {
-    std::vector<std::string> argVals;
-    for (size_t a = 0; a < op.args.size(); ++a) {
-        argVals.push_back(emitExpr(op.args[a].get()));
-    }
-
     bool isDirectCall = (i == 0) && !baseName.empty() &&
                         (functionReturnTypes_.find(baseName) != functionReturnTypes_.end());
+
+    std::vector<std::string> argVals;
+    for (size_t a = 0; a < op.args.size(); ++a) {
+        bool expectsRef = false;
+        if (isDirectCall && functionParamIsRef_.count(baseName) &&
+            a < functionParamIsRef_[baseName].size()) {
+            expectsRef = functionParamIsRef_[baseName][a];
+        }
+        argVals.push_back(emitArgForParam(op.args[a].get(), expectsRef));
+    }
 
     std::string retType = "i32";
     if (isDirectCall) {
