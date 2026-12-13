@@ -6,6 +6,7 @@ void LoweringContext::reset() {
     throwing_functions.clear();
     err_var_counter = 0;
     coalesce_counter = 0;
+    stream_counter_ = 0;
     label_counter = 0;
     temp_var_counter = 0;
     iface_tmp_counter_ = 0;
