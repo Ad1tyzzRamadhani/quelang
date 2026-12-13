@@ -18,6 +18,7 @@ struct LoweringContext {
     int temp_var_counter = 0;
     int iface_tmp_counter_ = 0;
     size_t stream_counter_ = 0;
+    std::unordered_map<std::string, std::string> stream_target_idx_vars_;
 
     std::unordered_map<std::string, bool> struct_has_dtor_;
     std::unordered_map<std::string, bool> struct_has_ctor_;
