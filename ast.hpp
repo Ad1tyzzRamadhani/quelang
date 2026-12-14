@@ -112,8 +112,13 @@ struct Expr : Node {
     };
 
     struct LambdaExpr {
+        struct Param {
+            std::unique_ptr<Type> type;
+            std::string name;
+            std::unique_ptr<Expr> init;
+        };
         std::vector<LambdaCapture> captures; // kosong jika tanpa capture
-        std::vector<Function::Param> params;
+        std::vector<Param> params;
         std::unique_ptr<Type> return_type;
         std::unique_ptr<Type> throws_type;
         bool is_throws = false;
