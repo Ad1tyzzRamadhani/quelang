@@ -88,7 +88,7 @@ std::unique_ptr<Expr> ParseState::parseLambda() {
     consume(TokenType::LPAREN, "expected '(' to begin lambda parameter list");
     if (!check(TokenType::RPAREN)) {
         do {
-            Function::Param param;
+            Expr::LambdaExpr::Param param;
             param.type = parseType();
             if (peek().type == TokenType::IDENT) {
                 param.name = advance().value;
