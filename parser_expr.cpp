@@ -57,6 +57,71 @@ std::unique_ptr<Literal> ParseState::parseLiteral(const Token& tok) {
     return lit;
 }
 
+std::unique_ptr<Expr> ParseState::parseLambda() {
+    const Token& lambdaTok = tokens[pos - 1]; // TokenType::KW_LAMBDA
+
+    auto expr = std::make_unique<Expr>();
+    expr->kind = Expr::Kind::Lambda;
+    expr->file = lambdaTok.file;
+    expr->line_start = lambdaTok.line;
+    expr->column_start = lambdaTok.column;
+
+    // 1. Capture list opsional: [x, &y]
+    if (match(TokenType::LBRACKET)) {
+        if (!check(TokenType::RBRACKET)) {
+            do {
+                Expr::LambdaCapture cap;
+                if (match(TokenType::AMP)) {
+                    cap.by_ref = true;
+                }
+                if (peek().type != TokenType::IDENT) {
+                    error("expected identifier in lambda capture list");
+                }
+                cap.name = advance().value;
+                expr->lambda.captures.push_back(std::move(cap));
+            } while (match(TokenType::COMMA));
+        }
+        consume(TokenType::RBRACKET, "expected ']' to close lambda capture list");
+    }
+
+    // 2. Daftar parameter: (int a, int b = 0)
+    consume(TokenType::LPAREN, "expected '(' to begin lambda parameter list");
+    if (!check(TokenType::RPAREN)) {
+        do {
+            Function::Param param;
+            param.type = parseType();
+            if (peek().type == TokenType::IDENT) {
+                param.name = advance().value;
+            }
+            if (match(TokenType::EQ)) {
+                param.init = parseExpr();
+            }
+            expr->lambda.params.push_back(std::move(param));
+        } while (match(TokenType::COMMA));
+    }
+    consume(TokenType::RPAREN, "expected ')' to close lambda parameter list");
+
+    // 3. Return type opsional (berhenti sebelum 'throw' atau '{')
+    if (!check(TokenType::LBRACE) && !check(TokenType::KW_THROW)) {
+        expr->lambda.return_type = parseType();
+    }
+
+    // 4. Klausul throw opsional: throw ErrorType
+    if (match(TokenType::KW_THROW)) {
+        expr->lambda.is_throws = true;
+        expr->lambda.throws_type = parseType();
+    }
+
+    // 5. Body blok: { ... }
+    if (!check(TokenType::LBRACE)) {
+        error("expected '{' to begin lambda body");
+    }
+    expr->lambda.body = parseBlock();
+
+    return expr;
+}
+
+
 std::unique_ptr<QualifiedName> ParseState::parseQualifiedName() {
     auto qn = std::make_unique<QualifiedName>();
     if (match(TokenType::SCOPE)) {
