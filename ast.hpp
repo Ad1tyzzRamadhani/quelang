@@ -95,12 +95,32 @@ struct Expr : Node {
 
         StructInit,
         ArrayLiteral, 
-        Intrinsic
+        Intrinsic, 
+        Lambda
     } kind;
 
     // BasicExpr
     std::unique_ptr<Literal> literal;
     std::unique_ptr<QualifiedName> ident;
+
+    // Tambahkan pada enum Expr::Kind:
+    // Lambda
+
+    struct LambdaCapture {
+        std::string name;
+        bool by_ref = false; // true jika &x (capture alamat/referensi), false jika salinan nilai
+    };
+
+    struct LambdaExpr {
+        std::vector<LambdaCapture> captures; // kosong jika tanpa capture
+        std::vector<Function::Param> params;
+        std::unique_ptr<Type> return_type;
+        std::unique_ptr<Type> throws_type;
+        bool is_throws = false;
+        std::unique_ptr<Stmt> body;
+    };
+
+    LambdaExpr lambda;
 
     // UnaryOp
     struct {
