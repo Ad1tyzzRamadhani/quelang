@@ -21,7 +21,7 @@ enum class TokenType {
     KW_WHILE, KW_DO,
     KW_RETURN, KW_BREAK, KW_CONTINUE,
     KW_STRUCT, KW_ENUM, KW_NAMESPACE,
-    KW_USE, KW_AS, KW_DROP, KW_UNION,
+    KW_USE, KW_AS, KW_DROP, KW_UNION, KW_LAMBDA,
     KW_TRUE, KW_FALSE, KW_NULL, KW_THIS, KW_ATOMIC,
     KW_PUBLIC, KW_STATIC, KW_CONST, KW_VOLATILE, KW_EXTERN,
     KW_AND, KW_OR, KW_XOR, KW_UNSAFE, KW_RESTRICT,
@@ -395,7 +395,7 @@ const std::unordered_map<std::string,TokenType> Lexer::keyword_map={
     {"default",TokenType::KW_DEFAULT},{"atomic",TokenType::KW_ATOMIC},{"restrict",TokenType::KW_RESTRICT},
     {"not", TokenType::KW_NOT},{"switch",TokenType::KW_SWITCH},{"case",TokenType::KW_CASE},{"none",TokenType::KW_NONE},
     {"jumpto",TokenType::KW_JUMPTO},{"unsafe",TokenType::KW_UNSAFE},{"interface",TokenType::KW_INTERFACE}, 
-    {"new",TokenType::KW_NEW},{"try",TokenType::KW_TRY},
+    {"new",TokenType::KW_NEW},{"try",TokenType::KW_TRY},{"lambda",TokenType::KW_LAMBDA}, 
     {"construct",TokenType::KW_CONSTRUCT},{"throw",TokenType::KW_THROW},{"catch",TokenType::KW_CATCH}
 };
 
