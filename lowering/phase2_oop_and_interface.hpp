@@ -9,6 +9,15 @@ public:
 
 private:
     LoweringContext& ctx_;
+    int lambda_counter_ = 0;
+    std::vector<std::unique_ptr<Node>> pending_decls_;
+    std::unordered_map<std::string, std::string> active_capture_fields_; // capName -> envFieldName
+    std::unordered_map<std::string, bool> active_capture_by_ref_;
+
+    std::unique_ptr<Type> inferCaptureFieldType(const Expr::LambdaCapture& cap, Function* currentFunc);
+    std::string inferCaptureFieldIrType(const Expr::LambdaCapture& cap, Function* currentFunc);
+    void rewriteCapturesInStmt(Stmt* stmt, const std::string& envParamName, const std::unordered_map<std::string, bool>& captureByRef);
+    std::unique_ptr<Expr> lowerLambdaExpr(Expr* expr, Function* currentFunc, std::vector<std::unique_ptr<Stmt>>& prefixStmts);
 
     std::unique_ptr<Function> lowerConstructorToFunction(Constructor* ctor, const std::string& mangledStructName);
     std::unique_ptr<Function> lowerDestructorToFunction(Destructor* dtor, const std::string& mangledStructName);
