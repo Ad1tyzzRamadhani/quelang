@@ -379,6 +379,11 @@ std::unique_ptr<Expr> OopAndInterfacePhase::lowerLambdaExpr(
 
     pending_decls_.push_back(std::move(callFn));
 
+    // Simpan target invoker & instance di `var_struct_types_` dengan key khusus bila ada capture
+    if (hasCaptures) {
+        ctx_.var_struct_types_["__lambda_last_target"] = callFnName + "|" + instVarName;
+    }
+
     // Jika punya capture, hasilkan pointer ke instance struct closure (&__lambda_inst_k);
     // jika tanpa capture, hasilkan pointer ke fungsi invoker (&__lambda_k_call).
     auto resRef = std::make_unique<Expr>();
@@ -939,6 +944,34 @@ void OopAndInterfacePhase::lowerExpr(Expr* expr) {
                 break;
             }
 
+            // Alihkan panggilan variabel lambda ber-capture: `hitung(4)` -> `__lambda_0_call(&__lambda_inst_0, 4)`
+            if (expr->postfix.base &&
+                expr->postfix.base->kind == Expr::Kind::Ident &&
+                expr->postfix.base->ident &&
+                expr->postfix.base->ident->parts.size() == 1 &&
+                !expr->postfix.ops.empty() &&
+                expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Call) {
+                const std::string& calleeName = expr->postfix.base->ident->parts[0];
+                std::string mapKey = "__lambda_var_" + calleeName;
+                auto mapIt = ctx_.var_struct_types_.find(mapKey);
+                if (mapIt != ctx_.var_struct_types_.end()) {
+                    const std::string& encoded = mapIt->second;
+                    auto sep = encoded.find('|');
+                    if (sep != std::string::npos) {
+                        std::string targetCallFn = encoded.substr(0, sep);
+                        std::string targetInstVar = encoded.substr(sep + 1);
+                        std::vector<std::unique_ptr<Expr>> newArgs;
+                        newArgs.push_back(ctx_.makeRefExpr(targetInstVar));
+                        for (auto& a : expr->postfix.ops[0].args) {
+                            newArgs.push_back(std::move(a));
+                        }
+                        expr->postfix.ops[0].args = std::move(newArgs);
+                        expr->postfix.base = ctx_.makeIdentExpr(targetCallFn, false);
+                        break;
+                    }
+                }
+            }
+
             if (expr->postfix.base && expr->postfix.ops.size() >= 2) {
                 for (size_t i = 0; i + 1 < expr->postfix.ops.size(); ++i) {
                     const auto& memOp = expr->postfix.ops[i];
@@ -1210,8 +1243,14 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
                 }
                 if (it.init) {
                     if (it.init->kind == Expr::Kind::Lambda) {
+                        ctx_.var_struct_types_.erase("__lambda_last_target");
                         if (auto loweredLambda = lowerLambdaExpr(it.init.get(), currentFunc, prefix)) {
                             it.init = std::move(loweredLambda);
+                            auto lastIt = ctx_.var_struct_types_.find("__lambda_last_target");
+                            if (lastIt != ctx_.var_struct_types_.end()) {
+                                ctx_.var_struct_types_["__lambda_var_" + it.name] = lastIt->second;
+                                ctx_.var_struct_types_.erase(lastIt);
+                            }
                         }
                     } else {
                         lowerExpr(it.init.get());
