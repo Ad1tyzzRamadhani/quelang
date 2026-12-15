@@ -251,13 +251,42 @@ std::unique_ptr<Expr> OopAndInterfacePhase::lowerLambdaExpr(
                 fieldType = ctx_.makeNamedValueType(ctx_.var_struct_types_.at(cap.name));
                 irType = "ptr";
             }
+            if (!fieldType && currentFunc && currentFunc->body) {
+                auto findLocalVarType = [&](auto& self, Stmt* s) -> std::unique_ptr<Type> {
+                    if (!s) return nullptr;
+        if (s->kind == Stmt::Kind::VarDecl) {
+            for (const auto& vitem : s->var_decl.items) {
+                if (vitem.name == cap.name && s->var_decl.type) {
+                    return ctx_.cloneType(s->var_decl.type.get());
+                }
+            }
+        } else if (s->kind == Stmt::Kind::Block) {
+            for (auto& sub : s->block.stmts) {
+                if (auto found = self(self, sub.get())) return found;
+            }
+        } else if (s->kind == Stmt::Kind::If) {
+            if (auto found = self(self, s->if_stmt.then_block.get())) return found;
+            for (auto& el : s->if_stmt.elifs) {
+                if (auto found = self(self, el.block.get())) return found;
+            }
+            if (auto found = self(self, s->if_stmt.else_block.get())) return found;
+        } else if (s->kind == Stmt::Kind::While) {
+            if (auto found = self(self, s->while_stmt.body.get())) return found;
+        }
+        return nullptr;
+    };
+    fieldType = findLocalVarType(findLocalVarType, currentFunc->body.get());
+            }
             if (!fieldType) {
                 fieldType = ctx_.makeNamedValueType("int");
             }
+            bool hasPointerMod = !fieldType->modifiers.empty();
             if (cap.by_ref) {
                 TypeModifier ptrMod;
                 ptrMod.kind = TypeModifier::Kind::Pointer;
                 fieldType->modifiers.push_back(std::move(ptrMod));
+                irType = "ptr";
+            } else if (hasPointerMod) {
                 irType = "ptr";
             } else if (fieldType->base && !fieldType->base->parts.empty()) {
                 const std::string& b = fieldType->base->parts.back();
