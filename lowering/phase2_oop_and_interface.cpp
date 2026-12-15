@@ -46,76 +46,9 @@ std::unique_ptr<Function> OopAndInterfacePhase::lowerConstructorToFunction(
     return fn;
 }
 
-// Tambahkan di class OopAndInterfacePhase (private):
-// int lambda_counter_ = 0;
-// std::vector<std::unique_ptr<Node>> pending_decls_;
-// std::unordered_map<std::string, std::string> active_capture_fields_; // capName -> envFieldName
-// std::unordered_map<std::string, bool> active_capture_by_ref_;
-
-std::unique_ptr<Type> OopAndInterfacePhase::inferCaptureFieldType(
-    const Expr::LambdaCapture& cap,
-    Function* currentFunc
-) {
-    std::unique_ptr<Type> baseType;
-
-    if (currentFunc) {
-        for (const auto& p : currentFunc->params) {
-            if (p.name == cap.name && p.type) {
-                baseType = ctx_.cloneType(p.type.get());
-                break;
-            }
-        }
-    }
-
-    if (!baseType && ctx_.var_struct_types_.count(cap.name)) {
-        baseType = ctx_.makeNamedValueType(ctx_.var_struct_types_.at(cap.name));
-    }
-
-    if (!baseType) {
-        baseType = ctx_.makeNamedValueType("int");
-    }
-
-    if (cap.by_ref) {
-        TypeModifier ptrMod;
-        ptrMod.kind = TypeModifier::Kind::Pointer;
-        baseType->modifiers.push_back(std::move(ptrMod));
-    }
-
-    return baseType;
-}
-
-std::string OopAndInterfacePhase::inferCaptureFieldIrType(
-    const Expr::LambdaCapture& cap,
-    Function* currentFunc
-) {
-    if (cap.by_ref) return "ptr";
-
-    if (currentFunc) {
-        for (const auto& p : currentFunc->params) {
-            if (p.name == cap.name && p.type && p.type->base && !p.type->base->parts.empty()) {
-                const std::string& b = p.type->base->parts.back();
-                if (b == "bool") return "i1";
-                if (b == "char") return "i8";
-                if (b == "short") return "i16";
-                if (b == "long") return "i64";
-                if (b == "float") return "f32";
-                if (b == "double") return "f64";
-                if (b == "int") return "i32";
-                return "ptr";
-            }
-        }
-    }
-
-    if (ctx_.var_struct_types_.count(cap.name)) {
-        return "ptr";
-    }
-
-    return "i32";
-}
-
 void OopAndInterfacePhase::rewriteCapturesInStmt(
     Stmt* stmt,
-    const std::string& envParamName,
+    const std::string& thisParamName,
     const std::unordered_map<std::string, bool>& captureByRef
 ) {
     if (!stmt) return;
@@ -127,20 +60,20 @@ void OopAndInterfacePhase::rewriteCapturesInStmt(
             const std::string& varName = e->ident->parts[0];
             auto it = captureByRef.find(varName);
             if (it != captureByRef.end()) {
-                // Ubah `x` menjadi `(*__env).x` (atau `(*(*__env).y)` bila by_ref)
-                auto envIdent = std::make_unique<Expr>();
-                envIdent->kind = Expr::Kind::Ident;
-                envIdent->ident = std::make_unique<QualifiedName>();
-                envIdent->ident->parts = {envParamName};
+                // Ubah `x` menjadi `(*this).x` (atau `*((*this).y)` bila by_ref)
+                auto thisIdent = std::make_unique<Expr>();
+                thisIdent->kind = Expr::Kind::Ident;
+                thisIdent->ident = std::make_unique<QualifiedName>();
+                thisIdent->ident->parts = {thisParamName};
 
-                auto envDeref = std::make_unique<Expr>();
-                envDeref->kind = Expr::Kind::Unary;
-                envDeref->unary.op = UnaryOp::Deref;
-                envDeref->unary.expr = std::move(envIdent);
+                auto thisDeref = std::make_unique<Expr>();
+                thisDeref->kind = Expr::Kind::Unary;
+                thisDeref->unary.op = UnaryOp::Deref;
+                thisDeref->unary.expr = std::move(thisIdent);
 
                 auto fieldAccess = std::make_unique<Expr>();
                 fieldAccess->kind = Expr::Kind::Postfix;
-                fieldAccess->postfix.base = std::move(envDeref);
+                fieldAccess->postfix.base = std::move(thisDeref);
                 Expr::PostfixOp memOp;
                 memOp.kind = Expr::PostfixOp::Kind::MemberAccess;
                 memOp.name = varName;
@@ -229,21 +162,47 @@ void OopAndInterfacePhase::rewriteCapturesInStmt(
             break;
         case Stmt::Kind::Block:
             for (auto& s : stmt->block.stmts) {
-                rewriteCapturesInStmt(s.get(), envParamName, captureByRef);
+                rewriteCapturesInStmt(s.get(), thisParamName, captureByRef);
             }
             break;
         case Stmt::Kind::If:
             if (stmt->if_stmt.cond) rewriteExpr(rewriteExpr, stmt->if_stmt.cond.get());
-            if (stmt->if_stmt.then_block) rewriteCapturesInStmt(stmt->if_stmt.then_block.get(), envParamName, captureByRef);
+            if (stmt->if_stmt.then_block) rewriteCapturesInStmt(stmt->if_stmt.then_block.get(), thisParamName, captureByRef);
             for (auto& elif : stmt->if_stmt.elifs) {
                 if (elif.cond) rewriteExpr(rewriteExpr, elif.cond.get());
-                if (elif.block) rewriteCapturesInStmt(elif.block.get(), envParamName, captureByRef);
+                if (elif.block) rewriteCapturesInStmt(elif.block.get(), thisParamName, captureByRef);
             }
-            if (stmt->if_stmt.else_block) rewriteCapturesInStmt(stmt->if_stmt.else_block.get(), envParamName, captureByRef);
+            if (stmt->if_stmt.else_block) rewriteCapturesInStmt(stmt->if_stmt.else_block.get(), thisParamName, captureByRef);
             break;
         case Stmt::Kind::While:
             if (stmt->while_stmt.cond) rewriteExpr(rewriteExpr, stmt->while_stmt.cond.get());
-            if (stmt->while_stmt.body) rewriteCapturesInStmt(stmt->while_stmt.body.get(), envParamName, captureByRef);
+            if (stmt->while_stmt.body) rewriteCapturesInStmt(stmt->while_stmt.body.get(), thisParamName, captureByRef);
+            break;
+        case Stmt::Kind::ForIn:
+            if (stmt->for_in_stmt.iterable) rewriteExpr(rewriteExpr, stmt->for_in_stmt.iterable.get());
+            if (stmt->for_in_stmt.where_cond) rewriteExpr(rewriteExpr, stmt->for_in_stmt.where_cond.get());
+            if (stmt->for_in_stmt.body) rewriteCapturesInStmt(stmt->for_in_stmt.body.get(), thisParamName, captureByRef);
+            break;
+        case Stmt::Kind::DoStmt:
+            if (stmt->do_stmt.body) rewriteCapturesInStmt(stmt->do_stmt.body.get(), thisParamName, captureByRef);
+            if (stmt->do_stmt.cond) rewriteExpr(rewriteExpr, stmt->do_stmt.cond.get());
+            if (stmt->do_stmt.catch_body) rewriteCapturesInStmt(stmt->do_stmt.catch_body.get(), thisParamName, captureByRef);
+            break;
+        case Stmt::Kind::SwitchCase:
+            if (stmt->switch_stmt.expr) rewriteExpr(rewriteExpr, stmt->switch_stmt.expr.get());
+            for (auto& c : stmt->switch_stmt.cases) {
+                for (auto& v : c.values) rewriteExpr(rewriteExpr, v.get());
+                if (c.body) rewriteCapturesInStmt(c.body.get(), thisParamName, captureByRef);
+            }
+            break;
+        case Stmt::Kind::Unsafe:
+            if (stmt->unsafe_stmt.stmt) rewriteCapturesInStmt(stmt->unsafe_stmt.stmt.get(), thisParamName, captureByRef);
+            break;
+        case Stmt::Kind::Drop:
+            rewriteExpr(rewriteExpr, stmt->drop_stmt.expr.get());
+            break;
+        case Stmt::Kind::Wipe:
+            rewriteExpr(rewriteExpr, stmt->wipe_stmt.expr.get());
             break;
         default:
             break;
@@ -258,57 +217,92 @@ std::unique_ptr<Expr> OopAndInterfacePhase::lowerLambdaExpr(
     if (!expr || expr->kind != Expr::Kind::Lambda) return nullptr;
 
     int id = lambda_counter_++;
-    std::string fnName = "__lambda_" + std::to_string(id);
+    std::string lambdaStructName = "__lambda_" + std::to_string(id);
+    std::string callFnName = lambdaStructName + "_call";
+    std::string instVarName = "__lambda_inst_" + std::to_string(id);
+    const std::string thisParamName = "this";
     bool hasCaptures = !expr->lambda.captures.empty();
-    std::string envStructName = "__LambdaEnv_" + std::to_string(id);
-    std::string envVarName = "__lambda_env_" + std::to_string(id);
-    const std::string envParamName = "__env";
 
     std::unordered_map<std::string, bool> captureByRef;
 
     if (hasCaptures) {
-        auto envSt = std::make_unique<StructDef>();
-        envSt->visibility = Visibility::Public;
-        envSt->name = std::make_unique<QualifiedName>();
-        envSt->name->parts = {envStructName};
+        auto clsStruct = std::make_unique<StructDef>();
+        clsStruct->visibility = Visibility::Public;
+        clsStruct->name = std::make_unique<QualifiedName>();
+        clsStruct->name->parts = {lambdaStructName};
 
         std::vector<LoweringContext::StructFieldMeta> fieldMeta;
 
         for (const auto& cap : expr->lambda.captures) {
             captureByRef[cap.name] = cap.by_ref;
 
+            std::unique_ptr<Type> fieldType;
+            std::string irType = "i32";
+
+            if (currentFunc) {
+                for (const auto& p : currentFunc->params) {
+                    if (p.name == cap.name && p.type) {
+                        fieldType = ctx_.cloneType(p.type.get());
+                        break;
+                    }
+                }
+            }
+            if (!fieldType && ctx_.var_struct_types_.count(cap.name)) {
+                fieldType = ctx_.makeNamedValueType(ctx_.var_struct_types_.at(cap.name));
+                irType = "ptr";
+            }
+            if (!fieldType) {
+                fieldType = ctx_.makeNamedValueType("int");
+            }
+            if (cap.by_ref) {
+                TypeModifier ptrMod;
+                ptrMod.kind = TypeModifier::Kind::Pointer;
+                fieldType->modifiers.push_back(std::move(ptrMod));
+                irType = "ptr";
+            } else if (fieldType->base && !fieldType->base->parts.empty()) {
+                const std::string& b = fieldType->base->parts.back();
+                if (b == "bool") irType = "i1";
+                else if (b == "char") irType = "i8";
+                else if (b == "short") irType = "i16";
+                else if (b == "long") irType = "i64";
+                else if (b == "float") irType = "f32";
+                else if (b == "double") irType = "f64";
+                else if (b == "int") irType = "i32";
+                else irType = "ptr";
+            }
+
             VarDecl fvd;
             fvd.visibility = Visibility::Public;
-            fvd.type = inferCaptureFieldType(cap, currentFunc);
+            fvd.type = std::move(fieldType);
             VarDecl::Item item;
             item.name = cap.name;
             fvd.items.push_back(std::move(item));
-            envSt->members.push_back(std::make_unique<VarDecl>(std::move(fvd)));
+            clsStruct->members.push_back(std::make_unique<VarDecl>(std::move(fvd)));
 
-            fieldMeta.push_back({cap.name, inferCaptureFieldIrType(cap, currentFunc), cap.by_ref, 1});
+            fieldMeta.push_back({cap.name, irType, cap.by_ref, 1});
         }
 
-        ctx_.struct_fields_[envStructName] = std::move(fieldMeta);
-        pending_decls_.push_back(std::move(envSt));
+        ctx_.struct_fields_[lambdaStructName] = std::move(fieldMeta);
+        pending_decls_.push_back(std::move(clsStruct));
 
-        // Deklarasi struct env di scope pemanggil: __LambdaEnv_k __lambda_env_k;
-        VarDecl envDecl;
-        envDecl.visibility = Visibility::Private;
-        envDecl.type = ctx_.makeNamedValueType(envStructName);
-        VarDecl::Item envItem;
-        envItem.name = envVarName;
-        envDecl.items.push_back(std::move(envItem));
+        // Deklarasi instance struct closure di scope pemanggil: __lambda_k __lambda_inst_k;
+        VarDecl instDecl;
+        instDecl.visibility = Visibility::Private;
+        instDecl.type = ctx_.makeNamedValueType(lambdaStructName);
+        VarDecl::Item instItem;
+        instItem.name = instVarName;
+        instDecl.items.push_back(std::move(instItem));
 
-        auto stEnvDecl = std::make_unique<Stmt>();
-        stEnvDecl->kind = Stmt::Kind::VarDecl;
-        stEnvDecl->var_decl = std::move(envDecl);
-        prefixStmts.push_back(std::move(stEnvDecl));
+        auto stInstDecl = std::make_unique<Stmt>();
+        stInstDecl->kind = Stmt::Kind::VarDecl;
+        stInstDecl->var_decl = std::move(instDecl);
+        prefixStmts.push_back(std::move(stInstDecl));
 
-        // Isi tiap field capture di __lambda_env_k
+        // Isi tiap field capture pada __lambda_inst_k
         for (const auto& cap : expr->lambda.captures) {
             auto lhsField = std::make_unique<Expr>();
             lhsField->kind = Expr::Kind::Postfix;
-            lhsField->postfix.base = ctx_.makeIdentExpr(envVarName, false);
+            lhsField->postfix.base = ctx_.makeIdentExpr(instVarName, false);
             Expr::PostfixOp memOp;
             memOp.kind = Expr::PostfixOp::Kind::MemberAccess;
             memOp.name = cap.name;
@@ -336,33 +330,33 @@ std::unique_ptr<Expr> OopAndInterfacePhase::lowerLambdaExpr(
         }
     }
 
-    // Bangun fungsi terangkat (__lambda_k)
-    auto liftedFn = std::make_unique<Function>();
-    liftedFn->file = expr->file;
-    liftedFn->line_start = expr->line_start;
-    liftedFn->column_start = expr->column_start;
-    liftedFn->visibility = Visibility::Public;
+    // Bangun fungsi invoker ala C++: __lambda_k_call(__lambda_k* this, ...)
+    auto callFn = std::make_unique<Function>();
+    callFn->file = expr->file;
+    callFn->line_start = expr->line_start;
+    callFn->column_start = expr->column_start;
+    callFn->visibility = Visibility::Public;
 
-    liftedFn->name = std::make_unique<QualifiedName>();
-    liftedFn->name->parts = {fnName};
-    liftedFn->name->is_absolute = false;
+    callFn->name = std::make_unique<QualifiedName>();
+    callFn->name->parts = {callFnName};
+    callFn->name->is_absolute = false;
 
     if (expr->lambda.return_type) {
-        liftedFn->return_types = ctx_.cloneType(expr->lambda.return_type.get());
+        callFn->return_types = ctx_.cloneType(expr->lambda.return_type.get());
     } else {
-        liftedFn->return_types = ctx_.makeNamedValueType("void");
+        callFn->return_types = ctx_.makeNamedValueType("void");
     }
 
-    liftedFn->is_throws = expr->lambda.is_throws;
+    callFn->is_throws = expr->lambda.is_throws;
     if (expr->lambda.throws_type) {
-        liftedFn->throws_type = ctx_.cloneType(expr->lambda.throws_type.get());
+        callFn->throws_type = ctx_.cloneType(expr->lambda.throws_type.get());
     }
 
     if (hasCaptures) {
-        Function::Param envParam;
-        envParam.type = ctx_.makeStructPointerType(envStructName);
-        envParam.name = envParamName;
-        liftedFn->params.push_back(std::move(envParam));
+        Function::Param thisParam;
+        thisParam.type = ctx_.makeStructPointerType(lambdaStructName);
+        thisParam.name = thisParamName;
+        callFn->params.push_back(std::move(thisParam));
     }
 
     for (auto& p : expr->lambda.params) {
@@ -370,27 +364,28 @@ std::unique_ptr<Expr> OopAndInterfacePhase::lowerLambdaExpr(
         fp.type = ctx_.cloneType(p.type.get());
         fp.name = p.name;
         fp.init = ctx_.cloneExpr(p.init.get());
-        liftedFn->params.push_back(std::move(fp));
+        callFn->params.push_back(std::move(fp));
     }
 
     if (expr->lambda.body) {
-        liftedFn->body = std::move(expr->lambda.body);
+        callFn->body = std::move(expr->lambda.body);
         if (hasCaptures) {
-            rewriteCapturesInStmt(liftedFn->body.get(), envParamName, captureByRef);
+            rewriteCapturesInStmt(callFn->body.get(), thisParamName, captureByRef);
         }
     } else {
-        liftedFn->body = std::make_unique<Stmt>();
-        liftedFn->body->kind = Stmt::Kind::Block;
+        callFn->body = std::make_unique<Stmt>();
+        callFn->body->kind = Stmt::Kind::Block;
     }
 
-    pending_decls_.push_back(std::move(liftedFn));
+    pending_decls_.push_back(std::move(callFn));
 
-    // Hasil ekspresi lambda: alamat fungsi &__lambda_k (atau &env bila butuh env terpisah)
-    auto fnRef = std::make_unique<Expr>();
-    fnRef->kind = Expr::Kind::Unary;
-    fnRef->unary.op = UnaryOp::Ref;
-    fnRef->unary.expr = ctx_.makeIdentExpr(fnName, false);
-    return fnRef;
+    // Jika punya capture, hasilkan pointer ke instance struct closure (&__lambda_inst_k);
+    // jika tanpa capture, hasilkan pointer ke fungsi invoker (&__lambda_k_call).
+    auto resRef = std::make_unique<Expr>();
+    resRef->kind = Expr::Kind::Unary;
+    resRef->unary.op = UnaryOp::Ref;
+    resRef->unary.expr = ctx_.makeIdentExpr(hasCaptures ? instVarName : callFnName, false);
+    return resRef;
 }
 
 std::unique_ptr<Function> OopAndInterfacePhase::lowerDestructorToFunction(
@@ -573,7 +568,6 @@ bool OopAndInterfacePhase::tryLowerInterfaceAssign(Expr* assignExpr, std::vector
     std::string ifaceName = ctx_.resolveInterfaceFromExpr(assignExpr->assign.lhs.get(), lhsIsPtrToFatPtr);
     if (ifaceName.empty()) return false;
 
-    // Jika RHS juga merupakan ekspresi interface (misal b2 = b1), biarkan assignment pointer/nilai normal
     bool rhsIsPtrToFatPtr = false;
     std::string rhsIface = ctx_.resolveInterfaceFromExpr(assignExpr->assign.rhs.get(), rhsIsPtrToFatPtr);
     if (!rhsIface.empty() && rhsIface == ifaceName) {
@@ -602,7 +596,6 @@ bool OopAndInterfacePhase::tryLowerInterfaceAssign(Expr* assignExpr, std::vector
     if (!resolvedStruct.empty()) rhsStruct = resolvedStruct;
 
     if (lhsIsPtrToFatPtr) {
-        // Model eksplisit C++: Base* b; b = &d; -> buat FatPtr sementara lalu simpan alamatnya ke b
         std::string tmpName = ctx_.nextIfaceTmpName("__iface_ptr_");
         auto tmpBlock = ctx_.buildFatPtrTempAndAssignStmts(
             tmpName,
@@ -1129,8 +1122,14 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
                 *stmt = std::move(*blk);
                 break;
             }
-            lowerExpr(stmt->expr_stmt.get());
             std::vector<std::unique_ptr<Stmt>> prefix;
+            if (stmt->expr_stmt && stmt->expr_stmt->kind == Expr::Kind::Lambda) {
+                if (auto lowered = lowerLambdaExpr(stmt->expr_stmt.get(), currentFunc, prefix)) {
+                    stmt->expr_stmt = std::move(lowered);
+                }
+            } else {
+                lowerExpr(stmt->expr_stmt.get());
+            }
             collectAndLowerInterfaceCallArgs(stmt->expr_stmt.get(), prefix);
             if (!prefix.empty()) {
                 auto blk = std::make_unique<Stmt>();
@@ -1210,7 +1209,13 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
                     }
                 }
                 if (it.init) {
-                    lowerExpr(it.init.get());
+                    if (it.init->kind == Expr::Kind::Lambda) {
+                        if (auto loweredLambda = lowerLambdaExpr(it.init.get(), currentFunc, prefix)) {
+                            it.init = std::move(loweredLambda);
+                        }
+                    } else {
+                        lowerExpr(it.init.get());
+                    }
                     collectAndLowerInterfaceCallArgs(it.init.get(), prefix);
                     ctx_.lowerConstructorCallInInit(it.name, it.init.get());
 
@@ -1222,12 +1227,6 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
                         suffixCtorCalls.push_back(std::move(callStmt));
                     }
                 }
-                if (it.init && it.init->kind == Expr::Kind::Lambda) {
-                    if (auto loweredLambda = lowerLambdaExpr(it.init.get(), currentFunc, prefix)) {
-                        it.init = std::move(loweredLambda);
-                    }
-                }
-
                 for (auto& a : it.args) {
                     if (a) {
                         lowerExpr(a.get());
@@ -1328,7 +1327,7 @@ void OopAndInterfacePhase::lowerFunction(Function* func) {
     if (func->name && !func->name->parts.empty()) {
         ctx_.recordFunctionInterfaceMetadata(func->name->parts.back(), func);
     }
-    
+
     for (const auto& p : func->params) {
         ctx_.recordVarStructType(p.name, p.type.get());
     }
@@ -1401,5 +1400,4 @@ void OopAndInterfacePhase::run(FileProgram* program) {
         program->decls.push_back(std::move(d));
     }
     pending_decls_.clear();
-
 }
