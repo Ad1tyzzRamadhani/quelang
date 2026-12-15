@@ -1384,4 +1384,9 @@ void OopAndInterfacePhase::run(FileProgram* program) {
             lowerFunction(func);
         }
     }
+    for (auto& d : pending_decls_) {
+        program->decls.push_back(std::move(d));
+    }
+    pending_decls_.clear();
+
 }
