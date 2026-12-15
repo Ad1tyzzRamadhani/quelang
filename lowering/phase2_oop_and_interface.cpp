@@ -1063,6 +1063,13 @@ void OopAndInterfacePhase::lowerExpr(Expr* expr) {
             }
             break;
         }
+        case Expr::Kind::Lambda: {
+            std::vector<std::unique_ptr<Stmt>> unusedPrefix;
+            if (auto lowered = lowerLambdaExpr(expr, nullptr, unusedPrefix)) {
+                *expr = std::move(*lowered);
+            }
+            break;
+        }
         case Expr::Kind::Unary:
         case Expr::Kind::Move:
             lowerExpr(expr->unary.expr.get());
@@ -1215,6 +1222,12 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
                         suffixCtorCalls.push_back(std::move(callStmt));
                     }
                 }
+                if (it.init && it.init->kind == Expr::Kind::Lambda) {
+                    if (auto loweredLambda = lowerLambdaExpr(it.init.get(), currentFunc, prefix)) {
+                        it.init = std::move(loweredLambda);
+                    }
+                }
+
                 for (auto& a : it.args) {
                     if (a) {
                         lowerExpr(a.get());
