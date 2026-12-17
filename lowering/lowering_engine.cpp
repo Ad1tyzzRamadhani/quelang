@@ -5,6 +5,9 @@ void LoweringEngine::lowerProgram(FileProgram* program) {
 
     ctx_.reset();
 
+    DecoratorAndWrapperPhase phase0;
+    phase0.run(program);
+
     NameAndTypePhase phase1(ctx_);
     phase1.run(program);
 
