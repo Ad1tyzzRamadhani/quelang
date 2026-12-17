@@ -102,7 +102,11 @@ private:
         for (;;) {
             while (std::isspace((unsigned char)peek())) advance();
 
-            if (peek() == '@') {
+            if (peek() == '@' &&
+                peek(1) == 'l' &&
+                peek(2) == 'i' &&
+                peek(3) == 'n' &&
+                peek(4) == 'e') {
                 readLineDirective();
                 continue;
             }
@@ -188,13 +192,13 @@ private:
     void readLineDirective() {
         advance();
 
-        if (peek() != 'l' ||
+        /*if (peek() != 'l' ||
             peek(1) != 'i' ||
             peek(2) != 'n' ||
             peek(3) != 'e')
         {
             error("expected @line");
-        }
+        }*/
 
         advance();
         advance();
