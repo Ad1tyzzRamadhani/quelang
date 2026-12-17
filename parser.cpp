@@ -220,6 +220,20 @@ bool ParseState::isVarDeclAhead() {
     }
 }
 
+std::unique_ptr<Annotation> Parser::parseAnnotation() {
+    consume(TokenType::AT, "Expected '@'");
+
+    auto annotation = std::make_unique<Annotation>();
+
+    annotation->expression = parseExpr();
+
+    if (!annotation->expression) {
+        error("Expected annotation expression");
+    }
+
+    return annotation;
+}
+
 bool ParseState::isPrimitiveType(TokenType t) {
     switch (t) {
 
