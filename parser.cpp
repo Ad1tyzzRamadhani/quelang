@@ -24,7 +24,7 @@ struct ParseState {
     std::unique_ptr<Expr> parseTernary();
     std::unique_ptr<Expr> parseAssign();
     std::unique_ptr<Expr> parseLambda();
-
+    std::unique_ptr<Annotation> parseAnnotation();
     std::optional<WrapDecl> parseWrapDecl();
     std::unique_ptr<WrapBinding> parseWrapBinding();
     bool isWrapBindingAhead();
