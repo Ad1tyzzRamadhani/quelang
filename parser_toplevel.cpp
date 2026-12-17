@@ -39,6 +39,142 @@ bool ParseState::isInterfaceMethodAhead() {
     }
 }
 
+std::optional<WrapDecl> ParseState::parseWrapDecl() {
+    consume(
+        TokenType::KW_WRAP,
+        "expected 'wrap' keyword"
+    );
+
+    consume(
+        TokenType::LPAREN,
+        "expected '(' after wrap"
+    );
+
+    WrapDecl wrap;
+
+    // Parsing callback type
+    wrap.param_type = parseType();
+
+    if (!check(TokenType::IDENT))
+        error("expected callback parameter name");
+
+    wrap.param_name = advance().value;
+
+    consume(
+        TokenType::RPAREN,
+        "expected ')' after wrapper parameter"
+    );
+
+    return wrap;
+}
+
+std::unique_ptr<WrapBinding> ParseState::parseWrapBinding() {
+
+    auto binding = std::make_unique<WrapBinding>();
+
+    binding->line_start = peek().line;
+    binding->column_start = peek().column;
+    binding->file = peek().file;
+
+    consume(
+        TokenType::KW_WRAP,
+        "expected 'wrap' keyword"
+    );
+
+    binding->target = parseQualifiedName();
+
+    consume(
+        TokenType::LPAREN,
+        "expected '(' after wrap target"
+    );
+
+    // Parameter mapping (jika digunakan)
+    if (!check(TokenType::RPAREN)) {
+        while (true) {
+
+            if (!check(TokenType::IDENT))
+                error("expected parameter name in wrap binding");
+
+            binding->params.push_back(advance().value);
+
+            if (!match(TokenType::COMMA))
+                break;
+        }
+    }
+
+    consume(
+        TokenType::RPAREN,
+        "expected ')' after wrap target parameters"
+    );
+
+    consume(
+        TokenType::EQ,
+        "expected '=' in wrap binding"
+    );
+
+    binding->wrapper = parseExpr();
+
+    consume(
+        TokenType::SEMICOLON,
+        "expected ';' after wrap binding"
+    );
+
+    return binding;
+}
+
+bool ParseState::isWrapBindingAhead() {
+
+    size_t save = pos;
+
+    try {
+
+        if (!match(TokenType::KW_WRAP))
+            return false;
+
+        // wrap (...) = fungsi wrapper declaration
+        // wrap identifier (...) = binding
+
+        if (!check(TokenType::IDENT)) {
+            pos = save;
+            return false;
+        }
+
+        parseQualifiedName();
+
+        if (!check(TokenType::LPAREN)) {
+            pos = save;
+            return false;
+        }
+
+        advance();
+
+        int depth = 1;
+
+        while (
+            depth > 0 &&
+            !check(TokenType::EOF_TOKEN)
+        ) {
+            if (match(TokenType::LPAREN))
+                depth++;
+            else if (match(TokenType::RPAREN))
+                depth--;
+            else
+                advance();
+        }
+
+        bool result =
+            depth == 0 &&
+            check(TokenType::EQ);
+
+        pos = save;
+        return result;
+
+    } catch (...) {
+
+        pos = save;
+        return false;
+    }
+}
 
 std::unique_ptr<FileProgram> ParseState::parseProgram() {
 
@@ -118,6 +254,11 @@ std::unique_ptr<Node> ParseState::parseTopLevelDecl() {
         return parseForwardDecl(visibility);
     }
 
+
+    if (isWrapBindingAhead()) {
+        return parseWrapBinding();
+    }
+
     /*
      * Kalau setelah type + identifier terdapat '(',
      * berarti function definition.
@@ -151,6 +292,10 @@ bool ParseState::isFunctionDeclarationAhead() {
             check(TokenType::KW_NORETURN)
         ) {
             advance();
+        }
+
+        if (check(TokenType::KW_WRAP)) {
+            parseWrapDecl();
         }
 
         // qualifiers
@@ -365,6 +510,10 @@ std::unique_ptr<Function> ParseState::parseFunction(Visibility visibility) {
         }
 
         break;
+    }
+
+    if (check(TokenType::KW_WRAP)) {
+        fn->wrap = parseWrapDecl();
     }
 
     /*
