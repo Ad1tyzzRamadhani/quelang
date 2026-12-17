@@ -115,14 +115,17 @@ void DecoratorAndWrapperPhase::collectWrappers(FileProgram* program) {
 
     for (auto& node : program->decls) {
         if (auto fn = dynamic_cast<Function*>(node.get())) {
-            if (fn->wrap_spec.has_value() && fn->name && !fn->name->parts.empty()) {
+            if (fn->wrap.has_value() && fn->name && !fn->name->parts.empty()) {
                 std::string wname = fn->name->parts.back();
                 WrapperInfo info;
                 info.name = wname;
                 info.owner_struct = "";
                 info.fn_node = fn;
-                info.wrap_params = std::move(fn->wrap_spec->wrap_params);
-                fn->wrap_spec.reset();
+                Function::Param wp;
+                wp.type = std::move(fn->wrap->param_type);
+                wp.name = std::move(fn->wrap->param_name);
+                info.wrap_params.push_back(std::move(wp));
+                fn->wrap.reset();
                 global_wrappers_[wname] = std::move(info);
             }
         } else if (auto st = dynamic_cast<StructDef*>(node.get())) {
@@ -130,14 +133,17 @@ void DecoratorAndWrapperPhase::collectWrappers(FileProgram* program) {
             if (st_name.empty()) continue;
             for (auto& mem : st->members) {
                 if (auto mfn = dynamic_cast<Function*>(mem.get())) {
-                    if (mfn->wrap_spec.has_value() && mfn->name && !mfn->name->parts.empty()) {
+                    if (mfn->wrap.has_value() && mfn->name && !mfn->name->parts.empty()) {
                         std::string wname = mfn->name->parts.back();
                         WrapperInfo info;
                         info.name = wname;
                         info.owner_struct = st_name;
                         info.fn_node = mfn;
-                        info.wrap_params = std::move(mfn->wrap_spec->wrap_params);
-                        mfn->wrap_spec.reset();
+                        Function::Param wp;
+                        wp.type = std::move(mfn->wrap->param_type);
+                        wp.name = std::move(mfn->wrap->param_name);
+                        info.wrap_params.push_back(std::move(wp));
+                        mfn->wrap.reset();
                         struct_wrappers_[st_name][wname] = std::move(info);
                     }
                 }
@@ -151,14 +157,13 @@ void DecoratorAndWrapperPhase::transformFunction(
     const std::string& owner_struct,
     std::vector<std::unique_ptr<Node>>& out_decls,
     std::vector<std::unique_ptr<Node>>& out_struct_members) {
-    if (!target || !target->name || target->name->parts.empty() || target->annotations.empty()) {
+    if (!target || !target->name || target->name->parts.empty() || !target->annotation) {
         return;
     }
 
     std::string orig_name = target->name->parts.back();
     std::string hidden_name = "__wrap_orig_" + orig_name;
 
-    // 1. Buat salinan fungsi asli dengan nama tersembunyi (__wrap_orig_<name>)
     auto orig_fn = std::make_unique<Function>();
     orig_fn->visibility = target->visibility;
     orig_fn->return_types = cloneType0(target->return_types.get());
@@ -184,14 +189,13 @@ void DecoratorAndWrapperPhase::transformFunction(
         out_struct_members.push_back(std::move(orig_fn));
     }
 
-    // 2. Bangun argumen untuk memanggil wrapper: [fn_ptr..., target_params...]
     std::vector<std::unique_ptr<Expr>> wrap_args;
     wrap_args.push_back(makeAddrOfIdent(hidden_name));
     for (const auto& p : target->params) {
         wrap_args.push_back(makeIdentExpr(p.name));
     }
 
-    std::string dec_name = extractAnnotationName(target->annotations.front().get());
+    std::string dec_name = extractAnnotationName(target->annotation.get());
     std::unique_ptr<Expr> call_expr;
     if (!owner_struct.empty() &&
         struct_wrappers_.count(owner_struct) &&
@@ -201,7 +205,6 @@ void DecoratorAndWrapperPhase::transformFunction(
         call_expr = makeCallExpr(dec_name, std::move(wrap_args));
     }
 
-    // 3. Ubah body fungsi target agar mendelegasikan ke wrapper
     auto body_block = std::make_unique<Stmt>();
     body_block->kind = Stmt::Kind::Block;
 
@@ -223,7 +226,7 @@ void DecoratorAndWrapperPhase::transformFunction(
     }
 
     target->body = std::move(body_block);
-    target->annotations.clear();
+    target->annotation.reset();
 }
 
 void DecoratorAndWrapperPhase::run(FileProgram* program) {
@@ -234,7 +237,7 @@ void DecoratorAndWrapperPhase::run(FileProgram* program) {
     std::vector<std::unique_ptr<Node>> extra_top_decls;
     for (auto& node : program->decls) {
         if (auto fn = dynamic_cast<Function*>(node.get())) {
-            if (!fn->annotations.empty()) {
+            if (fn->annotation) {
                 std::vector<std::unique_ptr<Node>> dummy_members;
                 transformFunction(fn, "", extra_top_decls, dummy_members);
             }
@@ -243,7 +246,7 @@ void DecoratorAndWrapperPhase::run(FileProgram* program) {
             std::vector<std::unique_ptr<Node>> next_members;
             for (auto& mem : st->members) {
                 if (auto mfn = dynamic_cast<Function*>(mem.get())) {
-                    if (!mfn->annotations.empty()) {
+                    if (mfn->annotation) {
                         transformFunction(mfn, st_name, extra_top_decls, next_members);
                     }
                 }
