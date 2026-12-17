@@ -339,14 +339,18 @@ struct ForwardDecl : Node {
 };
 
 struct WrapDecl {
-    std::unique_ptr<Type> fn_type;
-    std::string fn_name;
+    std::unique_ptr<Type> param_type;
+    std::string param_name;
 };
 
 struct WrapBinding : Node {
     std::unique_ptr<QualifiedName> target;
     std::vector<std::string> params;
     std::unique_ptr<Expr> wrapper;
+};
+
+struct Annotation : Node {
+    std::unique_ptr<Expr> expression;
 };
 
 struct Function : Node {
@@ -362,6 +366,7 @@ struct Function : Node {
     };
     std::vector<Param> params;
     std::optional<WrapDecl> wrap;
+    std::unique_ptr<Annotation> annotation;
 
     std::unique_ptr<Stmt> body;
     std::unique_ptr<Type> throws_type;
