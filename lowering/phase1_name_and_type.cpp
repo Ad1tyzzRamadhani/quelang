@@ -124,6 +124,36 @@ void NameAndTypePhase::resolveExprNs(Expr* expr) {
                 for (auto& a : op.args) resolveExprNs(a.get());
                 if (op.index) resolveExprNs(op.index.get());
             }
+            if (expr->postfix.base &&
+    expr->postfix.base->kind == Expr::Kind::Ident &&
+    expr->postfix.base->ident &&
+    !expr->postfix.base->ident->parts.empty() &&
+    !expr->postfix.ops.empty() &&
+    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Call) {
+
+    const std::string& name = expr->postfix.base->ident->parts[0];
+    auto it = g_simple_wraps.find(name);
+    if (it != g_simple_wraps.end() && it->second.wrapper) {
+        auto& callArgs = expr->postfix.ops[0].args;
+        auto& wrapExpr = *it->second.wrapper;
+
+        // Misal wrapper berbentuk `action_wrap(&action, 10)` -> prepend `callArgs` ke argumen `Call`
+        if (wrapExpr.kind == Expr::Kind::Postfix && !wrapExpr.postfix.ops.empty()) {
+            for (auto& op : wrapExpr.postfix.ops) {
+                if (op.kind == Expr::PostfixOp::Kind::Call) {
+                    callArgs.insert(
+                        callArgs.end(),
+                        std::make_move_iterator(op.args.begin()),
+                        std::make_move_iterator(op.args.end()));
+                    op.args = std::move(callArgs);
+                    *expr = std::move(wrapExpr);
+                    break;
+                }
+            }
+        }
+    }
+}
+
             break;
         }
         case Expr::Kind::Unary:
@@ -409,6 +439,20 @@ void NameAndTypePhase::flattenNodeWithNs(Node* node, std::vector<std::unique_ptr
 
 void NameAndTypePhase::run(FileProgram* program) {
     if (!program) return;
+    g_simple_wraps.clear();
+    std::vector<std::unique_ptr<Node>> kept;
+    for (auto& node : program->decls) {
+        if (auto wb = dynamic_cast<WrapBinding*>(node.get())) {
+            if (wb->target && !wb->target->parts.empty() && wb->wrapper) {
+                std::string target = ctx_.resolveQualifiedParts(wb->target->parts);
+                resolveExprNs(wb->wrapper.get());
+                g_simple_wraps[target] = {wb->params, std::move(wb->wrapper)};
+            }
+            continue;
+        }
+        kept.push_back(std::move(node));
+    }
+    program->decls = std::move(kept);
 
     for (auto& node : program->decls) {
         if (auto func = dynamic_cast<Function*>(node.get())) {
