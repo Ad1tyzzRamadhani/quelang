@@ -35,7 +35,7 @@ struct ParseState {
     std::unique_ptr<FileProgram> parseProgram();
     std::unique_ptr<Node> parseTopLevelDecl();
     bool isFunctionDeclarationAhead();
-    std::unique_ptr<Function> parseFunction(Visibility visibility);
+    std::unique_ptr<Function> parseFunction(Visibility visibility,std::unique_ptr<Annotation> annotation = nullptr);
     std::unique_ptr<ForwardDecl> parseForwardDecl(Visibility visibility);
     std::unique_ptr<NamespaceDecl> parseNamespaceDecl();
     std::unique_ptr<EnumDef> parseEnumDef(Visibility visibility);
