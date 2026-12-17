@@ -220,7 +220,7 @@ bool ParseState::isVarDeclAhead() {
     }
 }
 
-std::unique_ptr<Annotation> ParserState::parseAnnotation() {
+std::unique_ptr<Annotation> ParseState::parseAnnotation() {
     consume(TokenType::AT, "Expected '@'");
 
     auto annotation = std::make_unique<Annotation>();
