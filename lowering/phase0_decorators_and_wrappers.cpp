@@ -169,6 +169,153 @@ static std::string extractAnnotationName(const Annotation* ann) {
     return "";
 }
 
+static std::unordered_map<std::string, std::string> g_decorated_to_wrapper;
+
+static void rewriteCallsInExpr0(Expr* expr) {
+    if (!expr) return;
+    switch (expr->kind) {
+        case Expr::Kind::Postfix: {
+            for (auto& op : expr->postfix.ops) {
+                for (auto& a : op.args) rewriteCallsInExpr0(a.get());
+                if (op.index) rewriteCallsInExpr0(op.index.get());
+            }
+            if (expr->postfix.base &&
+                expr->postfix.base->kind == Expr::Kind::Ident &&
+                expr->postfix.base->ident &&
+                !expr->postfix.base->ident->parts.empty() &&
+                !expr->postfix.ops.empty() &&
+                expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Call) {
+
+                const std::string& callee = expr->postfix.base->ident->parts.back();
+                auto it = g_decorated_to_wrapper.find(callee);
+                if (it != g_decorated_to_wrapper.end()) {
+                    std::vector<std::unique_ptr<Expr>> new_args;
+                    new_args.push_back(makeAddrOfExpr(cloneExpr0(expr->postfix.base.get())));
+                    for (auto& a : expr->postfix.ops[0].args) {
+                        new_args.push_back(std::move(a));
+                    }
+                    auto rewritten = makeCallExpr(makeIdentExpr(it->second), std::move(new_args));
+                    if (expr->postfix.ops.size() > 1) {
+                        for (size_t i = 1; i < expr->postfix.ops.size(); ++i) {
+                            rewritten->postfix.ops.push_back(std::move(expr->postfix.ops[i]));
+                        }
+                    }
+                    *expr = std::move(*rewritten);
+                    return;
+                }
+            }
+            rewriteCallsInExpr0(expr->postfix.base.get());
+            break;
+        }
+        case Expr::Kind::Unary:
+        case Expr::Kind::Move:
+            rewriteCallsInExpr0(expr->unary.expr.get());
+            break;
+        case Expr::Kind::Try:
+            rewriteCallsInExpr0(expr->try_expr.expr.get());
+            break;
+        case Expr::Kind::Group:
+            rewriteCallsInExpr0(expr->group.expr.get());
+            break;
+        case Expr::Kind::Cast:
+            rewriteCallsInExpr0(expr->cast.base.get());
+            break;
+        case Expr::Kind::Binary:
+            rewriteCallsInExpr0(expr->binary.lhs.get());
+            rewriteCallsInExpr0(expr->binary.rhs.get());
+            break;
+        case Expr::Kind::Assign:
+            rewriteCallsInExpr0(expr->assign.lhs.get());
+            rewriteCallsInExpr0(expr->assign.rhs.get());
+            break;
+        case Expr::Kind::Ternary:
+            rewriteCallsInExpr0(expr->ternary.cond.get());
+            rewriteCallsInExpr0(expr->ternary.then_expr.get());
+            rewriteCallsInExpr0(expr->ternary.else_expr.get());
+            break;
+        case Expr::Kind::StructInit:
+            for (auto& f : expr->struct_init.fields) rewriteCallsInExpr0(f.second.get());
+            break;
+        case Expr::Kind::ArrayLiteral:
+            for (auto& item : expr->array_items) rewriteCallsInExpr0(item.get());
+            break;
+        case Expr::Kind::Intrinsic:
+            for (auto& a : expr->intrinsic.args) rewriteCallsInExpr0(a.get());
+            break;
+        default:
+            break;
+    }
+}
+
+static void rewriteCallsInStmt0(Stmt* stmt) {
+    if (!stmt) return;
+    switch (stmt->kind) {
+        case Stmt::Kind::Block:
+            for (auto& s : stmt->block.stmts) rewriteCallsInStmt0(s.get());
+            break;
+        case Stmt::Kind::VarDecl:
+            for (auto& it : stmt->var_decl.items) {
+                rewriteCallsInExpr0(it.init.get());
+                for (auto& a : it.args) rewriteCallsInExpr0(a.get());
+            }
+            break;
+        case Stmt::Kind::Return:
+            rewriteCallsInExpr0(stmt->return_values.get());
+            break;
+        case Stmt::Kind::ExprStmt:
+            rewriteCallsInExpr0(stmt->expr_stmt.get());
+            break;
+        case Stmt::Kind::If:
+            rewriteCallsInExpr0(stmt->if_stmt.cond.get());
+            rewriteCallsInStmt0(stmt->if_stmt.then_block.get());
+            for (auto& elif : stmt->if_stmt.elifs) {
+                rewriteCallsInExpr0(elif.cond.get());
+                rewriteCallsInStmt0(elif.block.get());
+            }
+            rewriteCallsInStmt0(stmt->if_stmt.else_block.get());
+            break;
+        case Stmt::Kind::While:
+            rewriteCallsInExpr0(stmt->while_stmt.cond.get());
+            rewriteCallsInStmt0(stmt->while_stmt.body.get());
+            break;
+        case Stmt::Kind::DoStmt:
+            rewriteCallsInStmt0(stmt->do_stmt.body.get());
+            rewriteCallsInExpr0(stmt->do_stmt.cond.get());
+            rewriteCallsInStmt0(stmt->do_stmt.catch_body.get());
+            break;
+        case Stmt::Kind::SwitchCase:
+            rewriteCallsInExpr0(stmt->switch_stmt.expr.get());
+            for (auto& c : stmt->switch_stmt.cases) {
+                for (auto& v : c.values) rewriteCallsInExpr0(v.get());
+                rewriteCallsInStmt0(c.body.get());
+            }
+            break;
+        case Stmt::Kind::Unsafe:
+            rewriteCallsInStmt0(stmt->unsafe_stmt.stmt.get());
+            break;
+        case Stmt::Kind::ThrowStmt:
+            rewriteCallsInExpr0(stmt->throw_stmt.expr.get());
+            break;
+        case Stmt::Kind::Drop:
+            rewriteCallsInExpr0(stmt->drop_stmt.expr.get());
+            break;
+        case Stmt::Kind::Wipe:
+            rewriteCallsInExpr0(stmt->wipe_stmt.expr.get());
+            break;
+        case Stmt::Kind::ArrayStream:
+            rewriteCallsInExpr0(stmt->array_stream.target.get());
+            for (auto& src : stmt->array_stream.sources) rewriteCallsInExpr0(src.get());
+            break;
+        case Stmt::Kind::ForIn:
+            rewriteCallsInExpr0(stmt->for_in_stmt.iterable.get());
+            rewriteCallsInExpr0(stmt->for_in_stmt.where_cond.get());
+            rewriteCallsInStmt0(stmt->for_in_stmt.body.get());
+            break;
+        default:
+            break;
+    }
+}
+
 } // namespace
 
 void DecoratorAndWrapperPhase::collectWrappers(FileProgram* program) {
@@ -187,6 +334,12 @@ void DecoratorAndWrapperPhase::collectWrappers(FileProgram* program) {
                 Function::Param wp;
                 wp.type = std::move(fn->wrap->param_type);
                 wp.name = std::move(fn->wrap->param_name);
+
+                Function::Param wp_copy;
+                wp_copy.type = cloneType0(wp.type.get());
+                wp_copy.name = wp.name;
+                info.wrap_params.push_back(std::move(wp_copy));
+
                 fn->params.insert(fn->params.begin(), std::move(wp));
                 fn->wrap.reset();
 
@@ -207,6 +360,12 @@ void DecoratorAndWrapperPhase::collectWrappers(FileProgram* program) {
                         Function::Param wp;
                         wp.type = std::move(mfn->wrap->param_type);
                         wp.name = std::move(mfn->wrap->param_name);
+
+                        Function::Param wp_copy;
+                        wp_copy.type = cloneType0(wp.type.get());
+                        wp_copy.name = wp.name;
+                        info.wrap_params.push_back(std::move(wp_copy));
+
                         mfn->params.insert(mfn->params.begin(), std::move(wp));
                         mfn->wrap.reset();
 
@@ -233,160 +392,15 @@ void DecoratorAndWrapperPhase::transformFunction(
     std::string fn_name = target->name->parts.back();
     std::string dec_name = extractAnnotationName(target->annotation.get());
     if (!dec_name.empty()) {
-        decorated_to_wrapper_[fn_name] = dec_name;
+        g_decorated_to_wrapper[fn_name] = dec_name;
     }
     target->annotation.reset();
-}
-
-void DecoratorAndWrapperPhase::rewriteCallsInExpr(Expr* expr) {
-    if (!expr) return;
-    switch (expr->kind) {
-        case Expr::Kind::Postfix: {
-            for (auto& op : expr->postfix.ops) {
-                for (auto& a : op.args) rewriteCallsInExpr(a.get());
-                if (op.index) rewriteCallsInExpr(op.index.get());
-            }
-            if (expr->postfix.base &&
-                expr->postfix.base->kind == Expr::Kind::Ident &&
-                expr->postfix.base->ident &&
-                !expr->postfix.base->ident->parts.empty() &&
-                !expr->postfix.ops.empty() &&
-                expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Call) {
-
-                const std::string& callee = expr->postfix.base->ident->parts.back();
-                auto it = decorated_to_wrapper_.find(callee);
-                if (it != decorated_to_wrapper_.end()) {
-                    std::vector<std::unique_ptr<Expr>> new_args;
-                    new_args.push_back(makeAddrOfExpr(cloneExpr0(expr->postfix.base.get())));
-                    for (auto& a : expr->postfix.ops[0].args) {
-                        new_args.push_back(std::move(a));
-                    }
-                    auto rewritten = makeCallExpr(makeIdentExpr(it->second), std::move(new_args));
-                    if (expr->postfix.ops.size() > 1) {
-                        for (size_t i = 1; i < expr->postfix.ops.size(); ++i) {
-                            rewritten->postfix.ops.push_back(std::move(expr->postfix.ops[i]));
-                        }
-                    }
-                    *expr = std::move(*rewritten);
-                    return;
-                }
-            }
-            rewriteCallsInExpr(expr->postfix.base.get());
-            break;
-        }
-        case Expr::Kind::Unary:
-        case Expr::Kind::Move:
-            rewriteCallsInExpr(expr->unary.expr.get());
-            break;
-        case Expr::Kind::Try:
-            rewriteCallsInExpr(expr->try_expr.expr.get());
-            break;
-        case Expr::Kind::Group:
-            rewriteCallsInExpr(expr->group.expr.get());
-            break;
-        case Expr::Kind::Cast:
-            rewriteCallsInExpr(expr->cast.base.get());
-            break;
-        case Expr::Kind::Binary:
-            rewriteCallsInExpr(expr->binary.lhs.get());
-            rewriteCallsInExpr(expr->binary.rhs.get());
-            break;
-        case Expr::Kind::Assign:
-            rewriteCallsInExpr(expr->assign.lhs.get());
-            rewriteCallsInExpr(expr->assign.rhs.get());
-            break;
-        case Expr::Kind::Ternary:
-            rewriteCallsInExpr(expr->ternary.cond.get());
-            rewriteCallsInExpr(expr->ternary.then_expr.get());
-            rewriteCallsInExpr(expr->ternary.else_expr.get());
-            break;
-        case Expr::Kind::StructInit:
-            for (auto& f : expr->struct_init.fields) rewriteCallsInExpr(f.second.get());
-            break;
-        case Expr::Kind::ArrayLiteral:
-            for (auto& item : expr->array_items) rewriteCallsInExpr(item.get());
-            break;
-        case Expr::Kind::Intrinsic:
-            for (auto& a : expr->intrinsic.args) rewriteCallsInExpr(a.get());
-            break;
-        default:
-            break;
-    }
-}
-
-void DecoratorAndWrapperPhase::rewriteCallsInStmt(Stmt* stmt) {
-    if (!stmt) return;
-    switch (stmt->kind) {
-        case Stmt::Kind::Block:
-            for (auto& s : stmt->block.stmts) rewriteCallsInStmt(s.get());
-            break;
-        case Stmt::Kind::VarDecl:
-            for (auto& it : stmt->var_decl.items) {
-                rewriteCallsInExpr(it.init.get());
-                for (auto& a : it.args) rewriteCallsInExpr(a.get());
-            }
-            break;
-        case Stmt::Kind::Return:
-            rewriteCallsInExpr(stmt->return_values.get());
-            break;
-        case Stmt::Kind::ExprStmt:
-            rewriteCallsInExpr(stmt->expr_stmt.get());
-            break;
-        case Stmt::Kind::If:
-            rewriteCallsInExpr(stmt->if_stmt.cond.get());
-            rewriteCallsInStmt(stmt->if_stmt.then_block.get());
-            for (auto& elif : stmt->if_stmt.elifs) {
-                rewriteCallsInExpr(elif.cond.get());
-                rewriteCallsInStmt(elif.block.get());
-            }
-            rewriteCallsInStmt(stmt->if_stmt.else_block.get());
-            break;
-        case Stmt::Kind::While:
-            rewriteCallsInExpr(stmt->while_stmt.cond.get());
-            rewriteCallsInStmt(stmt->while_stmt.body.get());
-            break;
-        case Stmt::Kind::DoStmt:
-            rewriteCallsInStmt(stmt->do_stmt.body.get());
-            rewriteCallsInExpr(stmt->do_stmt.cond.get());
-            rewriteCallsInStmt(stmt->do_stmt.catch_body.get());
-            break;
-        case Stmt::Kind::SwitchCase:
-            rewriteCallsInExpr(stmt->switch_stmt.expr.get());
-            for (auto& c : stmt->switch_stmt.cases) {
-                for (auto& v : c.values) rewriteCallsInExpr(v.get());
-                rewriteCallsInStmt(c.body.get());
-            }
-            break;
-        case Stmt::Kind::Unsafe:
-            rewriteCallsInStmt(stmt->unsafe_stmt.stmt.get());
-            break;
-        case Stmt::Kind::ThrowStmt:
-            rewriteCallsInExpr(stmt->throw_stmt.expr.get());
-            break;
-        case Stmt::Kind::Drop:
-            rewriteCallsInExpr(stmt->drop_stmt.expr.get());
-            break;
-        case Stmt::Kind::Wipe:
-            rewriteCallsInExpr(stmt->wipe_stmt.expr.get());
-            break;
-        case Stmt::Kind::ArrayStream:
-            rewriteCallsInExpr(stmt->array_stream.target.get());
-            for (auto& src : stmt->array_stream.sources) rewriteCallsInExpr(src.get());
-            break;
-        case Stmt::Kind::ForIn:
-            rewriteCallsInExpr(stmt->for_in_stmt.iterable.get());
-            rewriteCallsInExpr(stmt->for_in_stmt.where_cond.get());
-            rewriteCallsInStmt(stmt->for_in_stmt.body.get());
-            break;
-        default:
-            break;
-    }
 }
 
 void DecoratorAndWrapperPhase::run(FileProgram* program) {
     if (!program) return;
 
-    decorated_to_wrapper_.clear();
+    g_decorated_to_wrapper.clear();
     collectWrappers(program);
 
     std::vector<std::unique_ptr<Node>> extra_top_decls;
@@ -413,17 +427,17 @@ void DecoratorAndWrapperPhase::run(FileProgram* program) {
 
     for (auto& node : program->decls) {
         if (auto fn = dynamic_cast<Function*>(node.get())) {
-            rewriteCallsInStmt(fn->body.get());
+            rewriteCallsInStmt0(fn->body.get());
         } else if (auto st = dynamic_cast<StructDef*>(node.get())) {
             for (auto& mem : st->members) {
                 if (auto mfn = dynamic_cast<Function*>(mem.get())) {
-                    rewriteCallsInStmt(mfn->body.get());
+                    rewriteCallsInStmt0(mfn->body.get());
                 }
             }
         } else if (auto vd = dynamic_cast<VarDecl*>(node.get())) {
             for (auto& it : vd->items) {
-                rewriteCallsInExpr(it.init.get());
-                for (auto& a : it.args) rewriteCallsInExpr(a.get());
+                rewriteCallsInExpr0(it.init.get());
+                for (auto& a : it.args) rewriteCallsInExpr0(a.get());
             }
         }
     }
