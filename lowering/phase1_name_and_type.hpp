@@ -9,6 +9,11 @@ public:
 
 private:
     LoweringContext& ctx_;
+    struct SimpleWrap {
+        std::vector<std::string> params;
+        std::unique_ptr<Expr> wrapper;
+    };
+    std::unordered_map<std::string, SimpleWrap> g_simple_wraps;
 
     void collectNamespaceSymbols(NamespaceDecl* ns, const std::string& fullPrefix);
     void resolveTypeNs(Type* t);
