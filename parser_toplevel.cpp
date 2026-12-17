@@ -205,6 +205,11 @@ std::unique_ptr<FileProgram> ParseState::parseProgram() {
 }
 
 std::unique_ptr<Node> ParseState::parseTopLevelDecl() {
+    std::unique_ptr<Annotation> annotation;
+
+    if (check(TokenType::AT)) {
+        annotation = parseAnnotation();
+    }
 
     Visibility visibility = parseVisibility();
 
@@ -264,6 +269,9 @@ std::unique_ptr<Node> ParseState::parseTopLevelDecl() {
      * berarti function definition.
      */
     if (isFunctionDeclarationAhead()) {
+        if (annotation) {
+            return parseFunction(visibility,std::move(annotation));
+        }
         return parseFunction(visibility);
     }
 
@@ -484,9 +492,10 @@ bool ParseState::isForwardDeclAhead() {
     }
 }
 
-std::unique_ptr<Function> ParseState::parseFunction(Visibility visibility) {
+std::unique_ptr<Function> ParseState::parseFunction(Visibility visibility,std::unique_ptr<Annotation> annotation = nullptr) {
 
     auto fn = std::make_unique<Function>();
+    fn->annotation = std::move(annotation);
 
     fn->visibility = visibility;
 
