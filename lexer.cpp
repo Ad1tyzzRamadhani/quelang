@@ -35,7 +35,7 @@ enum class TokenType {
     USIZE, ISIZE,
 
     PLUS, MINUS, STAR, SLASH, PERCENT,
-    EQ, EQEQ, NEQ, SCOPE,
+    EQ, EQEQ, NEQ, SCOPE, AT, 
     LT, LTE, GT, GTE, LEFT_ARROW, 
     PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, PERCENT_EQ,
     AMP, CARET, TILDE, BAR, ATOMIC_REF,
@@ -342,6 +342,7 @@ private:
             case '=':emit(TokenType::EQ,"",l,c);break;
             case '<':emit(TokenType::LT,"",l,c);break;
             case '>':emit(TokenType::GT,"",l,c);break;
+            case '@':emit(TokenType::AT,"",l,c);break;
             case '&':emit(TokenType::AMP,"",l,c);break;
             case '?':emit(TokenType::QUESTION,"",l,c);break;
             case '!':emit(TokenType::BANG,"",l,c);break;
