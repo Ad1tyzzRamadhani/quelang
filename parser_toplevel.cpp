@@ -272,7 +272,7 @@ std::unique_ptr<Node> ParseState::parseTopLevelDecl() {
         if (annotation) {
             return parseFunction(visibility,std::move(annotation));
         }
-        return parseFunction(visibility);
+        return parseFunction(visibility,std::move(annotation));
     }
 
     /*
