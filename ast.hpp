@@ -338,6 +338,17 @@ struct ForwardDecl : Node {
     bool is_throws = false;
 };
 
+struct WrapDecl {
+    std::unique_ptr<Type> fn_type;
+    std::string fn_name;
+};
+
+struct WrapBinding : Node {
+    std::unique_ptr<QualifiedName> target;
+    std::vector<std::string> params;
+    std::unique_ptr<Expr> wrapper;
+};
+
 struct Function : Node {
     Visibility visibility = Visibility::Private;
 
@@ -350,6 +361,7 @@ struct Function : Node {
         std::unique_ptr<Expr> init;
     };
     std::vector<Param> params;
+    std::optional<WrapDecl> wrap;
 
     std::unique_ptr<Stmt> body;
     std::unique_ptr<Type> throws_type;
