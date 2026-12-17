@@ -988,6 +988,12 @@ std::unique_ptr<StructDef> ParseState::parseStructDef(Visibility visibility) {
 
             continue;
         }
+
+        std::unique_ptr<Annotation> annotation;
+
+        if (check(TokenType::AT)) {
+            annotation = parseAnnotation();
+        }
         
         Visibility method_vis = parseVisibility();
         /*
@@ -1029,7 +1035,7 @@ std::unique_ptr<StructDef> ParseState::parseStructDef(Visibility visibility) {
         if (isFunctionDeclarationAhead()) {
 
             st->members.push_back(
-                parseFunction(method_vis)
+                parseFunction(method_vis, std::move(annotation))
             );
 
             continue;
