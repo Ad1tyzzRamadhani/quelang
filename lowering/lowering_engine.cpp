@@ -1,3 +1,4 @@
+#include "phase0_decorators_and_wrappers.hpp"
 #include "lowering_engine.hpp"
 
 void LoweringEngine::lowerProgram(FileProgram* program) {
