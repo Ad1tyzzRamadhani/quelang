@@ -1064,6 +1064,18 @@ void OopAndInterfacePhase::lowerExpr(Expr* expr) {
                                 isKnownMethod = true;
                             }
                         }
+                        bool isKnownField = false;
+                        if (!structType.empty() && ctx_.struct_fields_.count(structType)) {
+                             for (const auto& f : ctx_.struct_fields_.at(structType)) {
+                                 if (f.name == memOp.name) {
+                                     isKnownField = true;
+                                     break;
+                                 }
+                             }
+                        }
+
+                        if(isKnownField) continue;
+
 
                         if (isKnownMethod) {
                             std::string mangledMethod = structType + "_" + memOp.name;
