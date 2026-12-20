@@ -1089,7 +1089,7 @@ void OopAndInterfacePhase::lowerExpr(Expr* expr) {
                             }
                         }
 
-                        if (isKnownField) {
+                        if (!isKnownMethod) {
                             continue;
                         }
 
