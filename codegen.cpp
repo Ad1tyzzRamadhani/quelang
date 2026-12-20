@@ -2428,10 +2428,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                         currentType = structType;
 
                         bool nextIsCall = nextOp && nextOp->kind == Expr::PostfixOp::Kind::Call;
-                        if (nextIsCall) {
-                            continue;
-                        }
-
+                     
                         int fieldIndex = 0;
                         std::string fieldType = "i32";
                         std::string fieldFuncRet = "";
@@ -2453,6 +2450,15 @@ void emitGlobalVar(VarDecl* varDecl) {
                         if (!fieldFuncRet.empty() && nextIsCall) {
                             pendingFuncRetType = fieldFuncRet;
                         }
+
+                        if (nextIsCall) {
+                             std::string fnPtrVal = freshTemp();
+                             out_ << "    " << fnPtrVal << " = load " << fieldType << " " << fieldAddrRes << "\n";
+                             currentReg = fnPtrVal;                        
+                             currentType = fieldType;
+                             continue;
+                         }
+
 
                         if (fieldType.rfind("[", 0) == 0) {
                             currentReg = fieldAddrRes;
