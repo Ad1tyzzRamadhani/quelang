@@ -80,6 +80,7 @@ private:
         std::string name;
         std::string type;
         std::string elementType;
+        std::string funcReturnType;
         int index;
     };
 
@@ -89,6 +90,20 @@ private:
     };
 
     std::unordered_map<std::string, StructInfo> structDefinitions_;
+    std::unordered_map<std::string, std::string> varFuncReturnTypes_;
+    std::unordered_map<std::string, std::string> paramFuncReturnTypes_;
+    std::unordered_map<std::string, std::string> globalFuncReturnTypes_;
+
+    std::string extractFuncPtrReturnType(Type* type) {
+        if (!type) return "";
+        for (const auto& mod : type->modifiers) {
+            if (mod.kind == TypeModifier::Kind::FuncPtr) {
+                if (!mod.func_return) return "void";
+                return emitType(mod.func_return.get());
+            }
+        }
+        return "";
+    }
 
     bool isReferenceType(Type* type) const {
         if (!type) return false;
@@ -644,16 +659,23 @@ private:
                                op.kind == Expr::PostfixOp::Kind::Arrow || 
                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
                         std::string fieldType = "i32";
+                        std::string nextFuncRet = "";
                         if (structDefinitions_.find(currentType) != structDefinitions_.end()) {
                             const auto& sInfo = structDefinitions_[currentType];
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
                                     fieldType = f.type;
+                                    nextFuncRet = f.funcReturnType;
                                     break;
                                 }
                             }
                         }
                         currentType = fieldType;
+                        if (!nextFuncRet.empty() && (i + 1 < expr->postfix.ops.size()) &&
+                            expr->postfix.ops[i + 1].kind == Expr::PostfixOp::Kind::Call) {
+                            // Jika ekspresi ini adalah pemanggilan field funcptr, return type-nya ada di nextFuncRet
+                            return nextFuncRet;
+                        }
                     }
                 }
                 return currentType;
@@ -925,6 +947,8 @@ private:
             const auto& p = func->params[i];
             std::string pType = emitType(p.type.get());
             paramTypes_[p.name] = pType;
+            std::string fpRet = extractFuncPtrReturnType(p.type.get());
+            if (!fpRet.empty()) paramFuncReturnTypes_[p.name] = fpRet;
             std::string elemT = getElementType(p.type.get());
             paramElementTypes_[p.name] = elemT;
             referenceVars_[p.name] = isReferenceType(p.type.get());
@@ -990,9 +1014,10 @@ private:
             if (auto var = dynamic_cast<VarDecl*>(member.get())) {
                 std::string fieldType = emitType(var->type.get());
                 std::string fieldElemType = getElementType(var->type.get());
+                std::string fieldFuncRet = extractFuncPtrReturnType(var->type.get());
                 for (const auto& item : var->items) {
                     out_ << "    " << item.name << ": " << fieldType << "\n";
-                    info.fields.push_back({item.name, fieldType, fieldElemType, index++});
+                    info.fields.push_back({item.name, fieldType, fieldElemType, fieldFuncRet, index++});
                 }
             }
         }
@@ -1064,6 +1089,8 @@ void emitGlobalVar(VarDecl* varDecl) {
 
         std::string t = emitType(varDecl->type.get());
         globalTypes_[item.name] = t;
+        std::string fpRet = extractFuncPtrReturnType(varDecl->type.get());
+        if (!fpRet.empty()) globalFuncReturnTypes_[item.name] = fpRet;
 
         std::string initStr = "";
         std::string litStr;
@@ -1110,6 +1137,8 @@ void emitGlobalVar(VarDecl* varDecl) {
                 for (const auto& item : stmt->var_decl.items) {
                     std::string t = emitType(stmt->var_decl.type.get());
                     symbolTypes_[item.name] = t;
+                    std::string fpRet = extractFuncPtrReturnType(stmt->var_decl.type.get());
+                    if (!fpRet.empty()) varFuncReturnTypes_[item.name] = fpRet;
                     std::string elemT = getElementType(stmt->var_decl.type.get());
                     symbolElementTypes_[item.name] = elemT;
                     bool isRef = isReferenceType(stmt->var_decl.type.get());
@@ -2261,6 +2290,7 @@ void emitGlobalVar(VarDecl* varDecl) {
 
                 std::string currentReg = "%" + baseName;
                 std::string currentType = "i32";
+                std::string pendingFuncRetType = "";
                 std::string varReg, varType;
                 if (!baseName.empty() && isReferenceVar(baseName)) {
                     std::string targetAddr = loadReferenceTargetAddr(baseName);
@@ -2298,6 +2328,12 @@ void emitGlobalVar(VarDecl* varDecl) {
                     currentType = getExprType(unwrappedBase);
                 }
 
+                if (!baseName.empty()) {
+                    if (varFuncReturnTypes_.count(baseName)) pendingFuncRetType = varFuncReturnTypes_[baseName];
+                    else if (paramFuncReturnTypes_.count(baseName)) pendingFuncRetType = paramFuncReturnTypes_[baseName];
+                    else if (globalFuncReturnTypes_.count(baseName)) pendingFuncRetType = globalFuncReturnTypes_[baseName];
+                }
+
                 if (currentType == "ptr" && !expr->postfix.ops.empty() &&
                     expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
                     std::string loadedPtr = freshTemp();
@@ -2327,7 +2363,10 @@ void emitGlobalVar(VarDecl* varDecl) {
     std::string retType = "i32";
     if (isDirectCall) {
         retType = functionReturnTypes_[baseName];
+    } else if (!pendingFuncRetType.empty()) {
+        retType = pendingFuncRetType;
     }
+    pendingFuncRetType.clear();
 
     std::string callRes = freshTemp();
     if (isDirectCall) {
@@ -2395,12 +2434,14 @@ void emitGlobalVar(VarDecl* varDecl) {
 
                         int fieldIndex = 0;
                         std::string fieldType = "i32";
+                        std::string fieldFuncRet = "";
                         if (structDefinitions_.count(structType)) {
                             const auto& sInfo = structDefinitions_[structType];
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
                                     fieldIndex = f.index;
                                     fieldType = f.type;
+                                    fieldFuncRet = f.funcReturnType;
                                     break;
                                 }
                             }
@@ -2408,6 +2449,10 @@ void emitGlobalVar(VarDecl* varDecl) {
 
                         std::string fieldAddrRes = freshTemp();
                         out_ << "    " << fieldAddrRes << " = field addr " << structType << ", " << currentReg << ", " << fieldIndex << "\n";
+
+                        if (!fieldFuncRet.empty() && nextIsCall) {
+                            pendingFuncRetType = fieldFuncRet;
+                        }
 
                         if (fieldType.rfind("[", 0) == 0) {
                             currentReg = fieldAddrRes;
