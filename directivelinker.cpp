@@ -84,8 +84,8 @@ std::string processFile(
     std::string target_arch = "arm64";
     static int c;
     if(c == 0) {
-        content = " import(asm) runtime/" + target_arch + "/rt0 \n" + content;
-        content = " import(asm) runtime/" + target_arch + "/system \n" + content;
+        content = " import(asm) qrt/" + target_arch + "/rt0 \n" + content;
+        content = " import(asm) qrt/" + target_arch + "/system \n" + content;
         c = 1;
     }
     std::istringstream input(content);
