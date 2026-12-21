@@ -195,7 +195,15 @@ static const std::regex loadBracket(R"(import\s+(?:\[)?([a-zA-Z0-9_/]*)\]?)");
                     "libpath not found for import " + match[1].str()
                 );
             }
-            depPath = fs::path(libPath) / (match[1].str() + ".q");
+            std::string target = match[1].str();
+            fs::path basePath = fs::path(libPath) / target;
+            fs::path entryCandidate = basePath / "__entry.q";
+            
+            if (fs::exists(entryCandidate) && fs::is_regular_file(entryCandidate)) {
+                depPath = entryCandidate;
+            } else {
+                depPath = fs::path(libPath) / (target + ".q");
+            }
         }
         else {
             code += line + "\n";
