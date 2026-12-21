@@ -70,6 +70,29 @@ std::string loadLibPath(const fs::path& configPath = "config.crof") {
     return cachedLibPath;
 }
 
+fs::path resolveTargetPath(const fs::path& baseDir, const std::string& target, const std::string& ext) {
+    fs::path withExt = hassEnding(target, ext) ? fs::path(target) : fs::path(target + ext);
+
+    if (withExt.is_absolute()) {
+        return withExt;
+    }
+
+    fs::path localCandidate = baseDir / withExt;
+    if (fs::exists(localCandidate)) {
+        return localCandidate;
+    }
+
+    std::string libPath = loadLibPath();
+    if (!libPath.empty()) {
+        fs::path libCandidate = fs::path(libPath) / withExt;
+        if (fs::exists(libCandidate)) {
+            return libCandidate;
+        }
+    }
+
+    return localCandidate;
+}
+
 std::string processFile(
     const fs::path& filePath,
     std::unordered_set<std::string>& loadedFiles
@@ -98,6 +121,7 @@ std::string processFile(
     static const std::regex importAsmRegex(R"(import\(asm\)\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
 
     static const std::regex loadQuoted(R"(import\s+["']([^"']+)["'])");
+    static const std::regex loadSlashPath(R"(import\s+([a-zA-Z0-9_.-]+(?:[/\\][a-zA-Z0-9_.-]+)+))");
     static const std::regex loadBracket(R"(import\s+(?:\[)?([a-zA-Z_][a-zA-Z0-9_]*)\]?)");
 
     while (std::getline(input, line)) {
@@ -106,17 +130,7 @@ std::string processFile(
 
         if (std::regex_search(line, match, importAsmRegex)) {
             std::string target = match[1].matched ? match[1].str() : match[2].str();
-            std::string libPath = loadLibPath();
-
-            fs::path asmPath;
-            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hassEnding(target, ".s")) {
-                asmPath = target;
-            } else {
-                if (libPath.empty()) {
-                    throw std::runtime_error("libpath not found in config.crof for import(asm) " + target);
-                }
-                asmPath = fs::path(libPath) / (target + ".s");
-            }
+            fs::path asmPath = resolveTargetPath(absPath.parent_path(), target, ".s");
 
             if (!fs::exists(asmPath)) {
                 throw std::runtime_error("Assembly source file not found for import(asm): " + asmPath.string());
@@ -146,17 +160,7 @@ std::string processFile(
         }
         else if (std::regex_search(line, match, importStarRegex)) {
             std::string target = match[1].matched ? match[1].str() : match[2].str();
-            std::string libPath = loadLibPath();
-
-            fs::path objPath;
-            if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hassEnding(target, ".o")) {
-                objPath = target;
-            } else {
-                if (libPath.empty()) {
-                    throw std::runtime_error("libpath not found in config.crof for import* " + target);
-                }
-                objPath = fs::path(libPath) / (target + ".o");
-            }
+            fs::path objPath = resolveTargetPath(absPath.parent_path(), target, ".o");
 
             if (!fs::exists(objPath)) {
                 throw std::runtime_error("Object file not found for import*: " + objPath.string());
@@ -166,7 +170,10 @@ std::string processFile(
             continue;
         }
         else if (std::regex_search(line, match, loadQuoted)) {
-            depPath = match[1].str();
+            depPath = resolveTargetPath(absPath.parent_path(), match[1].str(), ".q");
+        }
+        else if (std::regex_search(line, match, loadSlashPath)) {
+            depPath = resolveTargetPath(absPath.parent_path(), match[1].str(), ".q");
         }
         else if (std::regex_search(line, match, loadBracket)) {
             std::string libPath = loadLibPath();
@@ -182,8 +189,7 @@ std::string processFile(
             continue;
         }
 
-        fs::path resolved = absPath.parent_path() / depPath;
-        result += processFile(resolved, loadedFiles);
+        result += processFile(depPath, loadedFiles);
     }
 
     result += "@line " + absPath.string() + "\n";
