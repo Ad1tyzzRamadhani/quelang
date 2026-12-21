@@ -83,7 +83,7 @@ std::string processFile(
     std::string content = readFile(absPath);
     std::string target_arch = "arm64";
     content = " import(asm) runtime/" + target_arch + "/rt0 \n" + content;
-    content = " import(asm) runtime/" + target_arch + "/system \n" + content;
+    content = " import(asm) runtime/" + target_arch + "/system.s \n" + content;
 
     std::istringstream input(content);
     std::string line;
