@@ -91,16 +91,22 @@ std::string processFile(
     std::string code;
     
 
-    // Regex untuk import* (.o langsung)
-    //static const std::regex importStarRegex(R"(import\*\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
+    /* Regex untuk import* (.o langsung)
+    static const std::regex importStarRegex(R"(import\*\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
     
-    // Regex baru untuk import(asm) (.s assembly)
-    //static const std::regex importAsmRegex(R"(import\(asm\)\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
-
-    static const std::regex importStarRegex(R"(import\*\s+(?:"([^"]+)"|'([^']+)'|([a-zA-Z0-9_./\\-]+)))");
-    static const std::regex importAsmRegex(R"(import\(asm\)\s+(?:"([^"]+)"|'([^']+)'|([a-zA-Z0-9_./\\-]+)))");
+     Regex baru untuk import(asm) (.s assembly)
+    static const std::regex importAsmRegex(R"(import\(asm\)\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
     static const std::regex loadQuoted(R"(import\s+["']([^"']+)["'])");
     static const std::regex loadBracket(R"(import\s+(?:\[)?([a-zA-Z_][a-zA-Z0-9_]*)\]?)");
+    */
+
+    static const std::regex importStarRegex(R"(import\*\s+(?:["']([^"']+)["']|([a-zA-Z0-9_/]*)))");
+
+// Regex baru untuk import(asm) (.s assembly)
+static const std::regex importAsmRegex(R"(import\(asm\)\s+(?:["']([^"']+)["']|([a-zA-Z0-9_/]*)))");
+
+static const std::regex loadQuoted(R"(import\s+["']([^"']+)["'])");
+static const std::regex loadBracket(R"(import\s+(?:\[)?([a-zA-Z0-9_/]*)\]?)");
 
     while (std::getline(input, line)) {
         std::smatch match;
