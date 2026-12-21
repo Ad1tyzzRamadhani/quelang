@@ -87,8 +87,8 @@ std::string processFile(
     std::string code;
     std::string target_arch = "arm64";
 
-    content = " import(asm) " + target_arch + "/rt0 " + content;
-    content = " import(asm) " + target_arch + "/system " + content;
+    content = " import(asm) runtime/" + target_arch + "/rt0 " + content;
+    content = " import(asm) runtime/" + target_arch + "/system " + content;
 
     // Regex untuk import* (.o langsung)
     static const std::regex importStarRegex(R"(import\*\s+(?:["']([^"']+)["']|([a-zA-Z_][a-zA-Z0-9_]*)))");
