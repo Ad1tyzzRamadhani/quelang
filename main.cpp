@@ -312,7 +312,7 @@ int main(int argc, char* argv[]) {
                 }
             }
 
-            std::string cruCmd = "./cru -cr";
+            std::string cruCmd = "cru -cr";
             for (const auto& cro : generatedCroFiles) {
                 cruCmd += " " + shellQuote(cro);
             }
@@ -333,7 +333,7 @@ int main(int argc, char* argv[]) {
                 cleaner.add(tempObjName);
             }
 
-            std::string cruCmd = "./cru ";
+            std::string cruCmd = "cru ";
             for (const auto& cro : generatedCroFiles) {
                 cruCmd += " " + shellQuote(cro);
             }
