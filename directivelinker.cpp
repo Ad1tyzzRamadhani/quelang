@@ -117,14 +117,23 @@ static const std::regex loadBracket(R"(import\s+(?:\[)?([a-zA-Z0-9_/]*)\]?)");
             std::string libPath = loadLibPath();
 
             fs::path asmPath;
+            fs::path withExt = hassEnding(target, ".s") ? fs::path(target) : fs::path(target + ".s");
+
             if (target.find('/') != std::string::npos || target.find('\\') != std::string::npos || hassEnding(target, ".s")) {
-                asmPath = target;
+                if (fs::exists(withExt)) {
+                    asmPath = withExt;
+                } else if (!libPath.empty()) {
+                    asmPath = fs::path(libPath) / withExt;
+                } else {
+                    asmPath = withExt;
+                }
             } else {
                 if (libPath.empty()) {
                     throw std::runtime_error("libpath not found in config.crof for import(asm) " + target);
                 }
-                asmPath = fs::path(libPath) / (target + ".s");
+                asmPath = fs::path(libPath) / withExt;
             }
+
 
             if (!fs::exists(asmPath)) {
                 throw std::runtime_error("Assembly source file not found for import(asm): " + asmPath.string());
