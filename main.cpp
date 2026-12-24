@@ -34,7 +34,7 @@ class TempFileCleaner {
     std::vector<std::string> files;
     bool keep;
 public:
-    TempFileCleaner(bool keepDebug) : keep(keepDebug) {}
+    TempFileCleaner(bool keepComDbg) : keep(keepComDbg) {}
     void add(const std::string& path) { files.push_back(path); }
     ~TempFileCleaner() {
         if (!keep) {
@@ -71,14 +71,14 @@ std::string shellQuote(const std::string& s) {
     return quoted;
 }
 
-int runCommand(const std::string& cmd, bool debug, const std::string& stageName) {
-    if (debug) {
+int runCommand(const std::string& cmd, bool comdbg, const std::string& stageName) {
+    if (comdbg) {
         std::cerr << "[DEBUG][" << stageName << "] exec: " << cmd << "\n";
     }
     int status = std::system(cmd.c_str());
     if (status != 0) {
         std::cerr << "[ERROR][" << stageName << "] Command failed with exit code " << status << "\n";
-        if (!debug) {
+        if (comdbg) {
             std::cerr << "  Command: " << cmd << "\n";
         }
     }
@@ -87,7 +87,7 @@ int runCommand(const std::string& cmd, bool debug, const std::string& stageName)
 
 void printUsage(const char* progName) {
     std::cerr << "Usage:\n"
-              << "  " << progName << " <file.q> [more.q ...] [-cru <output.cro>] [-c [output.o]] [-o <output_binary>] [-l <file.q|file.o>] [-warning] [--debug]\n"
+              << "  " << progName << " <file.q> [more.q ...] [-cru <output.cro>] [-c [output.o]] [-o <output_binary>] [-l <file.q|file.o>] [-warning] [--comdbg]\n"
               << "\n"
               << "Flags:\n"
               << "  -cru <file.cro>   Write generated CRU IR to <file.cro> (alias: -cr)\n"
@@ -95,15 +95,15 @@ void printUsage(const char* progName) {
               << "  -o <file>         Compile and link into an executable via ./cru\n"
               << "  -l <file.q|.o>    Add extra source (.q) or precompiled object (.o)\n"
               << "  -warning          Show semantic warnings\n"
-              << "  --debug, -v       Show verbose debug logs and keep temp IR files\n";
+              << "  --comdbg          Show verbose compiler debug logs and keep temp IR files\n";
 }
 
 bool compileSingleQToCro(const std::string& qFile,
                          const std::string& croOutputFile,
                          bool showWarnings,
-                         bool debug,
+                         bool comdbg,
                          std::vector<std::string>& importedObjs) {
-    if (debug) {
+    if (comdbg) {
         std::cerr << "[DEBUG][FRONTEND] Preprocessing: " << qFile << "\n";
     }
     std::string rawprogram = preprocess(qFile, importedObjs);
@@ -143,12 +143,12 @@ bool compileSingleQToCro(const std::string& qFile,
         return false;
     }
 
-    if (debug) {
+    if (comdbg) {
         std::cerr << "[DEBUG][LOWERING] Lowering AST for: " << qFile << "\n";
     }
     lowerAST(ast.get());
 
-    if (debug) {
+    if (comdbg) {
         std::cerr << "[DEBUG][CODEGEN] Generating CRU IR for: " << qFile << "\n";
     }
     std::string outputcru = codegen(ast.get());
@@ -187,7 +187,7 @@ int main(int argc, char* argv[]) {
         std::string binary_output_file = "";
         bool compile_only_obj = false;
         bool show_warnings = false;
-        bool debug = false;
+        bool comdbg = false;
 
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
@@ -198,8 +198,8 @@ int main(int argc, char* argv[]) {
                 show_warnings = true;
             } else if (arg == "-nostd") {
                 nostd = true;
-            } else if (arg == "--debug" || arg == "-v") {
-                debug = true;
+            } else if (arg == "--comdbg") {
+                comdbg = true;
             } else if (arg == "-cru" || arg == "-cr") {
                 if (i + 1 >= argc) {
                     std::cerr << "[ERROR][CLI] Missing filename after '" << arg << "'.\n";
@@ -251,7 +251,7 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        TempFileCleaner cleaner(debug);
+        TempFileCleaner cleaner(comdbg);
 
         if (qFiles.empty()) {
             std::cerr << "[ERROR][CLI] At least one '.q' source file is required.\n";
@@ -289,7 +289,7 @@ int main(int argc, char* argv[]) {
             }
 
             std::vector<std::string> fileImportedObjs;
-            if (!compileSingleQToCro(qFile, targetCro, show_warnings, debug, fileImportedObjs)) {
+            if (!compileSingleQToCro(qFile, targetCro, show_warnings, comdbg, fileImportedObjs)) {
                 return 1;
             }
             generatedCroFiles.push_back(targetCro);
@@ -321,7 +321,7 @@ int main(int argc, char* argv[]) {
             }
             cruCmd += " -o " + shellQuote(object_output_file);
 
-            int rc = runCommand(cruCmd, debug, "CRU-OBJ");
+            int rc = runCommand(cruCmd, comdbg, "CRU-OBJ");
             if (rc != 0) {
                 return 1;
             }
@@ -342,7 +342,7 @@ int main(int argc, char* argv[]) {
             }
             cruCmd += " -o " + shellQuote(binary_output_file);
 
-            int rc = runCommand(cruCmd, debug, "CRU-LINK");
+            int rc = runCommand(cruCmd, comdbg, "CRU-LINK");
             if (rc != 0) {
                 return 1;
             }
