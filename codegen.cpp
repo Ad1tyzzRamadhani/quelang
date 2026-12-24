@@ -2420,36 +2420,31 @@ void emitGlobalVar(VarDecl* varDecl) {
     currentType = retType;
                     } else if (op.kind == Expr::PostfixOp::Kind::Index) {
     std::string indexVal = emitExpr(op.index.get());
-    std::string elemType = getIndexElemType(baseName, currentType);
-    std::string elemAddrRes = freshTemp();
-    out_ << "    " << elemAddrRes << " = elem addr " << elemType << " " << currentReg << ", " << indexVal << "\n";
+    std::string elemType = getIndexElemType(baseName, curType);
+    std::string elemAddr = freshTemp();
+    out_ << "    " << elemAddr << " = elem addr " << elemType << " " << curReg << ", " << indexVal << "\n";
 
-    bool nextIsFieldOrCall = nextOp && (
-        nextOp->kind == Expr::PostfixOp::Kind::MemberAccess ||
-        nextOp->kind == Expr::PostfixOp::Kind::Arrow ||
-        nextOp->kind == Expr::PostfixOp::Kind::SafeArrow ||
-        nextOp->kind == Expr::PostfixOp::Kind::Call
-    );
-
-    if (nextIsFieldOrCall && structDefinitions_.count(elemType)) {
-        // elemAddrRes sudah bertipe ptr ke struct elemType
-        currentReg = elemAddrRes;
-        currentType = "ptr";
-        if (pendingFuncRetType.empty()) {
-            // Simpan nama struct target untuk akses field/method berikutnya bila diperlukan
-            currentType = elemType;
-        }
-    } else if (elemType.rfind("[", 0) == 0) {
-        // Array multi-dimensi: pertahankan alamat sub-array
-        currentReg = elemAddrRes;
-        currentType = elemType;
-    } else {
-        std::string loadRes = freshTemp();
-        out_ << "    " << loadRes << " = load " << elemType << " " << elemAddrRes << "\n";
-        currentReg = loadRes;
-        currentType = elemType;
+    bool isLast = (i + 1 == expr->postfix.ops.size());
+    if (isLast) {
+        outFieldType = elemType;
+        return elemAddr;
     }
-}
+
+    if (elemType == "ptr") {
+        std::string loadedPtr = freshTemp();
+        out_ << "    " << loadedPtr << " = load ptr " << elemAddr << "\n";
+        curReg = loadedPtr;
+        curType = pointerStructTypes_.count(baseName) ? pointerStructTypes_[baseName] : "ptr";
+    } else if (!resolveStructTypeName(elemType).empty() || elemType.rfind("[", 0) == 0) {
+        curReg = elemAddr;
+        curType = elemType;
+    } else {
+        std::string loaded = freshTemp();
+        out_ << "    " << loaded << " = load " << elemType << " " << elemAddr << "\n";
+        curReg = loaded;
+        curType = elemType;
+    }
+                    }
  else if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
                                op.kind == Expr::PostfixOp::Kind::Arrow ||
                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
