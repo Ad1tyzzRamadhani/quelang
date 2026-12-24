@@ -46,6 +46,127 @@ std::unique_ptr<Function> OopAndInterfacePhase::lowerConstructorToFunction(
     return fn;
 }
 
+void OopAndInterfacePhase::collectAndLowerDirectConstructors(
+    std::unique_ptr<Expr>& expr,
+    std::vector<std::unique_ptr<Stmt>>& prefixStmts
+) {
+    if (!expr) return;
+
+    // 1. Rekursi ke child expression dulu (bottom-up) agar constructor bersarang
+    //    seperti Outer(Inner(1)) diturunkan dari dalam ke luar.
+    switch (expr->kind) {
+        case Expr::Kind::Unary:
+        case Expr::Kind::Move:
+            collectAndLowerDirectConstructors(expr->unary.expr, prefixStmts);
+            break;
+        case Expr::Kind::Try:
+            collectAndLowerDirectConstructors(expr->try_expr.expr, prefixStmts);
+            break;
+        case Expr::Kind::Group:
+            collectAndLowerDirectConstructors(expr->group.expr, prefixStmts);
+            break;
+        case Expr::Kind::Cast:
+            collectAndLowerDirectConstructors(expr->cast.base, prefixStmts);
+            break;
+        case Expr::Kind::Binary:
+            collectAndLowerDirectConstructors(expr->binary.lhs, prefixStmts);
+            collectAndLowerDirectConstructors(expr->binary.rhs, prefixStmts);
+            break;
+        case Expr::Kind::Assign:
+            collectAndLowerDirectConstructors(expr->assign.lhs, prefixStmts);
+            collectAndLowerDirectConstructors(expr->assign.rhs, prefixStmts);
+            break;
+        case Expr::Kind::Ternary:
+            collectAndLowerDirectConstructors(expr->ternary.cond, prefixStmts);
+            collectAndLowerDirectConstructors(expr->ternary.then_expr, prefixStmts);
+            collectAndLowerDirectConstructors(expr->ternary.else_expr, prefixStmts);
+            break;
+        case Expr::Kind::Postfix:
+            collectAndLowerDirectConstructors(expr->postfix.base, prefixStmts);
+            for (auto& op : expr->postfix.ops) {
+                if (op.index) collectAndLowerDirectConstructors(op.index, prefixStmts);
+                for (auto& arg : op.args) {
+                    collectAndLowerDirectConstructors(arg, prefixStmts);
+                }
+            }
+            break;
+        case Expr::Kind::New:
+            for (auto& a : expr->new_expr.args) collectAndLowerDirectConstructors(a, prefixStmts);
+            for (auto& d : expr->new_expr.array_dims) collectAndLowerDirectConstructors(d, prefixStmts);
+            break;
+        case Expr::Kind::StructInit:
+            for (auto& f : expr->struct_init.fields) collectAndLowerDirectConstructors(f.second, prefixStmts);
+            break;
+        case Expr::Kind::ArrayLiteral:
+            for (auto& item : expr->array_items) collectAndLowerDirectConstructors(item, prefixStmts);
+            break;
+        case Expr::Kind::Intrinsic:
+            for (auto& a : expr->intrinsic.args) collectAndLowerDirectConstructors(a, prefixStmts);
+            break;
+        default:
+            break;
+    }
+
+    // 2. Cek apakah `expr` sendiri adalah pemanggilan constructor: `StructName(args...)`
+    if (expr->kind != Expr::Kind::Postfix || expr->postfix.ops.empty()) return;
+    if (expr->postfix.ops[0].kind != Expr::PostfixOp::Kind::Call) return;
+    if (!expr->postfix.base ||
+        expr->postfix.base->kind != Expr::Kind::Ident ||
+        !expr->postfix.base->ident ||
+        expr->postfix.base->ident->parts.empty()) {
+        return;
+    }
+
+    const std::string& rawName = expr->postfix.base->ident->parts.back();
+    if (ctx_.isShadowedByLocal(rawName)) return;
+
+    std::string sName = ctx_.resolveKnownStructName(rawName);
+    if (sName.empty() || !ctx_.struct_has_ctor_.count(sName)) return;
+
+    // 3. Buat temporary struct di prefixStmts: `sName __ctor_tmp_k;`
+    std::string tmpName = ctx_.nextIfaceTmpName("__ctor_tmp_");
+    ctx_.var_struct_types_[tmpName] = sName;
+
+    VarDecl tmpDecl;
+    tmpDecl.visibility = Visibility::Private;
+    tmpDecl.type = ctx_.makeNamedValueType(sName);
+    VarDecl::Item tmpItem;
+    tmpItem.name = tmpName;
+    tmpDecl.items.push_back(std::move(tmpItem));
+
+    auto stDecl = std::make_unique<Stmt>();
+    stDecl->kind = Stmt::Kind::VarDecl;
+    stDecl->var_decl = std::move(tmpDecl);
+    prefixStmts.push_back(std::move(stDecl));
+
+    // 4. Emit `sName_construct(&__ctor_tmp_k, args...);` ke prefixStmts
+    auto ctorCall = std::make_unique<Expr>();
+    ctorCall->kind = Expr::Kind::Postfix;
+    ctorCall->postfix.base = ctx_.makeIdentExpr(sName + "_construct", false);
+
+    Expr::PostfixOp callOp;
+    callOp.kind = Expr::PostfixOp::Kind::Call;
+    callOp.args.push_back(ctx_.makeRefExpr(tmpName));
+    for (auto& a : expr->postfix.ops[0].args) {
+        callOp.args.push_back(std::move(a));
+    }
+    ctorCall->postfix.ops.push_back(std::move(callOp));
+
+    auto stCall = std::make_unique<Stmt>();
+    stCall->kind = Stmt::Kind::ExprStmt;
+    stCall->expr_stmt = std::move(ctorCall);
+    prefixStmts.push_back(std::move(stCall));
+
+    // 5. Ganti ekspresi constructor menjadi `__ctor_tmp_k` (pertahankan postfix lanjutan jika ada)
+    if (expr->postfix.ops.size() == 1) {
+        expr = ctx_.makeIdentExpr(tmpName, false);
+    } else {
+        expr->postfix.base = ctx_.makeIdentExpr(tmpName, false);
+        expr->postfix.ops.erase(expr->postfix.ops.begin());
+    }
+}
+
+
 void OopAndInterfacePhase::rewriteCapturesInStmt(
     Stmt* stmt,
     const std::string& thisParamName,
