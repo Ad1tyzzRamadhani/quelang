@@ -50,7 +50,7 @@ static bool isPlainStructValueDecl(Type* type, const VarDecl::Item& item) {
     if (!type || !type->base || type->base->parts.empty()) return false;
     if (!type->modifiers.empty()) return false;
     if (type->is_array || type->unsized_array) return false;
-    if (item.is_array || type->array_dims.empty()) return false;
+    if (item.is_array || !type->array_dims.empty()) return false;
     if (item.init || !item.args.empty()) return false;
     return true;
 }
