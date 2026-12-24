@@ -194,6 +194,9 @@ static std::string symbolKindToString(
         case SymbolKind::Namespace:
             return "namespace";
 
+        case SymbolKind::Interface:
+            return "interface";
+
         case SymbolKind::Parameter:
             return "parameter";
 
