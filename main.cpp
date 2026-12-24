@@ -319,7 +319,8 @@ int main(int argc, char* argv[]) {
             for (const auto& obj : mergeObjects) {
                 cruCmd += " " + shellQuote(obj);
             }
-            cruCmd += " -o " + shellQuote(object_output_file);
+            if (comdbg) cruCmd += " -o --comdbg " + shellQuote(object_output_file);
+            else cruCmd += " -o " + shellQuote(object_output_file);
 
             int rc = runCommand(cruCmd, comdbg, "CRU-OBJ");
             if (rc != 0) {
@@ -340,7 +341,8 @@ int main(int argc, char* argv[]) {
             for (const auto& obj : mergeObjects) {
                 cruCmd += " " + shellQuote(obj);
             }
-            cruCmd += " -o " + shellQuote(binary_output_file);
+            if (comdbg) cruCmd += " -o --comdbg " + shellQuote(binary_output_file);
+            else cruCmd += " -o " + shellQuote(binary_output_file);
 
             int rc = runCommand(cruCmd, comdbg, "CRU-LINK");
             if (rc != 0) {
