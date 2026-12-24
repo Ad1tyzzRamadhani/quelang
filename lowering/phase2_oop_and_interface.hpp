@@ -19,6 +19,7 @@ private:
     void rewriteCapturesInStmt(Stmt* stmt, const std::string& envParamName, const std::unordered_map<std::string, bool>& captureByRef);
     std::unique_ptr<Expr> lowerLambdaExpr(Expr* expr, Function* currentFunc, std::vector<std::unique_ptr<Stmt>>& prefixStmts);
 
+    void lowerParamDefaultInits(std::vector<Function::Param>& params, std::vector<std::unique_ptr<Stmt>>& prefixStmts);
     std::unique_ptr<Function> lowerConstructorToFunction(Constructor* ctor, const std::string& mangledStructName);
     std::unique_ptr<Function> lowerDestructorToFunction(Destructor* dtor, const std::string& mangledStructName);
     void prepareStructMethod(Function* mfn, const std::string& mangledStructName);
