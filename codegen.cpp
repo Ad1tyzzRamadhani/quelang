@@ -182,6 +182,24 @@ private:
         return "%t" + std::to_string(tempCounter_++);
     }
 
+    std::string resolveNextStructType(const FieldInfo& f, const std::string& fallbackType) const {
+        if (!f.elementType.empty() && structDefinitions_.count(f.elementType)) {
+            return f.elementType;
+        }
+        std::string fromElem = resolveStructTypeName(f.elementType);
+        if (!fromElem.empty()) return fromElem;
+
+        std::string fromType = resolveStructTypeName(f.type);
+        if (!fromType.empty()) return fromType;
+
+        return fallbackType;
+    }
+
+    bool isPointerToStructField(const FieldInfo& f) const {
+        return f.type == "ptr" && !f.elementType.empty() && structDefinitions_.count(f.elementType);
+    }
+
+
     std::string qualifyName(QualifiedName* qname, const std::string& fallback = "anonymous") {
         if (!qname || qname->parts.empty()) {
             return fallback;
@@ -460,13 +478,13 @@ private:
     }
 
     std::string resolveStructTypeForArrow(const std::string& baseName, const std::string& curType) const {
-    if (structDefinitions_.count(curType)) {
+        if (structDefinitions_.count(curType)) {
+            return curType;
+        }
+        if (!baseName.empty() && pointerStructTypes_.count(baseName)) {
+            return pointerStructTypes_.at(baseName);
+        }
         return curType;
-    }
-    if (!baseName.empty() && pointerStructTypes_.count(baseName)) {
-        return pointerStructTypes_.at(baseName);
-    }
-    return curType;
     }
 
     std::string emitFieldAddr(Expr* expr, std::string& outFieldType) {
@@ -543,11 +561,15 @@ private:
 
                 int fieldIndex = 0;
                 std::string fieldType = "i32";
+                std::string fieldElemType = "";
+                bool isPtrToStruct = false;
                 if (structDefinitions_.count(structType)) {
                     for (const auto& f : structDefinitions_[structType].fields) {
                         if (f.name == op.name) {
                             fieldIndex = f.index;
                             fieldType = f.type;
+                            fieldElemType = f.elementType;
+                            isPtrToStruct = isPointerToStructField(f);
                             break;
                         }
                     }
@@ -562,7 +584,12 @@ private:
                     return fieldAddr;
                 }
 
-                if (!resolveStructTypeName(fieldType).empty() || fieldType.rfind("[", 0) == 0) {
+                if (isPtrToStruct) {
+                    std::string loadedPtr = freshTemp();
+                    out_ << "    " << loadedPtr << " = load ptr " << fieldAddr << "\n";
+                    curReg = loadedPtr;
+                    curType = fieldElemType;
+                } else if (!resolveStructTypeName(fieldType).empty() || fieldType.rfind("[", 0) == 0) {
                     curReg = fieldAddr;
                     curType = fieldType;
                 } else {
@@ -2431,14 +2458,18 @@ void emitGlobalVar(VarDecl* varDecl) {
                      
                         int fieldIndex = 0;
                         std::string fieldType = "i32";
+                        std::string fieldElemType = "";
                         std::string fieldFuncRet = "";
+                        bool isPtrToStruct = false;
                         if (structDefinitions_.count(structType)) {
                             const auto& sInfo = structDefinitions_[structType];
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
                                     fieldIndex = f.index;
                                     fieldType = f.type;
+                                    fieldElemType = f.elementType;
                                     fieldFuncRet = f.funcReturnType;
+                                    isPtrToStruct = isPointerToStructField(f);
                                     break;
                                 }
                             }
@@ -2460,9 +2491,24 @@ void emitGlobalVar(VarDecl* varDecl) {
                          }
 
 
-                        if (fieldType.rfind("[", 0) == 0) {
+                        if (!hasNextOp) {
+                            if (fieldType.rfind("[", 0) == 0) {
+                                currentReg = fieldAddrRes;
+                                currentType = fieldType;
+                            } else {
+                                std::string loadRes = freshTemp();
+                                out_ << "    " << loadRes << " = load " << fieldType << " " << fieldAddrRes << "\n";
+                                currentReg = loadRes;
+                                currentType = fieldType;
+                            }
+                        } else if (isPtrToStruct) {
+                            std::string loadedPtr = freshTemp();
+                            out_ << "    " << loadedPtr << " = load ptr " << fieldAddrRes << "\n";
+                            currentReg = loadedPtr;
+                            currentType = fieldElemType;
+                        } else if (!resolveStructTypeName(fieldType).empty() || fieldType.rfind("[", 0) == 0) {
                             currentReg = fieldAddrRes;
-                            currentType = fieldType;
+                            currentType = resolveStructTypeName(fieldType).empty() ? fieldType : resolveStructTypeName(fieldType);
                         } else {
                             std::string loadRes = freshTemp();
                             out_ << "    " << loadRes << " = load " << fieldType << " " << fieldAddrRes << "\n";
