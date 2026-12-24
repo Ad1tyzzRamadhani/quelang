@@ -180,6 +180,100 @@ void OopAndInterfacePhase::lowerParamDefaultInits(
     }
 }
 
+bool OopAndInterfacePhase::hasZeroArgConstructor(const std::string& structName) const {
+    if (structName.empty()) return false;
+    std::string resolved = ctx_.resolveKnownStructName(structName);
+    std::string target = resolved.empty() ? structName : resolved;
+    return ctx_.struct_has_ctor_.count(target) > 0;
+}
+
+std::unique_ptr<Stmt> OopAndInterfacePhase::buildDefaultCtorCallStmt(
+    const std::string& structName,
+    std::unique_ptr<Expr> targetPtrExpr
+) {
+    std::string resolved = ctx_.resolveKnownStructName(structName);
+    std::string target = resolved.empty() ? structName : resolved;
+
+    auto callExpr = std::make_unique<Expr>();
+    callExpr->kind = Expr::Kind::Postfix;
+    callExpr->postfix.base = ctx_.makeIdentExpr(target + "_construct", false);
+
+    Expr::PostfixOp callOp;
+    callOp.kind = Expr::PostfixOp::Kind::Call;
+    callOp.args.push_back(std::move(targetPtrExpr));
+    callExpr->postfix.ops.push_back(std::move(callOp));
+
+    auto callStmt = std::make_unique<Stmt>();
+    callStmt->kind = Stmt::Kind::ExprStmt;
+    callStmt->expr_stmt = std::move(callExpr);
+    return callStmt;
+}
+
+void OopAndInterfacePhase::injectFieldDefaultConstructors(
+    Function* ctorFn,
+    StructDef* st,
+    const std::string& mangledStructName
+) {
+    if (!ctorFn || !st) return;
+
+    if (!ctorFn->body) {
+        ctorFn->body = std::make_unique<Stmt>();
+        ctorFn->body->kind = Stmt::Kind::Block;
+    }
+    if (ctorFn->body->kind != Stmt::Kind::Block) return;
+
+    std::vector<std::unique_ptr<Stmt>> fieldInitStmts;
+
+    for (const auto& mem : st->members) {
+        auto vd = dynamic_cast<VarDecl*>(mem.get());
+        if (!vd || vd->is_static || vd->is_extern || !vd->type || !vd->type->base) continue;
+        if (!vd->type->modifiers.empty() || vd->type->is_array || vd->type->unsized_array) continue;
+
+        std::string fieldTypeName = vd->type->base->parts.back();
+        if (!hasZeroArgConstructor(fieldTypeName)) continue;
+
+        for (const auto& item : vd->items) {
+            if (item.init || !item.args.empty() || item.is_array) continue;
+
+            // Buat ekspresi `&((*this).fieldName)`
+            auto thisIdent = std::make_unique<Expr>();
+            thisIdent->kind = Expr::Kind::Ident;
+            thisIdent->ident = std::make_unique<QualifiedName>();
+            thisIdent->ident->parts = {"this"};
+
+            auto thisDeref = std::make_unique<Expr>();
+            thisDeref->kind = Expr::Kind::Unary;
+            thisDeref->unary.op = UnaryOp::Deref;
+            thisDeref->unary.expr = std::move(thisIdent);
+
+            auto fieldAccess = std::make_unique<Expr>();
+            fieldAccess->kind = Expr::Kind::Postfix;
+            fieldAccess->postfix.base = std::move(thisDeref);
+            Expr::PostfixOp memOp;
+            memOp.kind = Expr::PostfixOp::Kind::MemberAccess;
+            memOp.name = item.name;
+            fieldAccess->postfix.ops.push_back(std::move(memOp));
+
+            auto fieldAddr = std::make_unique<Expr>();
+            fieldAddr->kind = Expr::Kind::Unary;
+            fieldAddr->unary.op = UnaryOp::Ref;
+            fieldAddr->unary.expr = std::move(fieldAccess);
+
+            fieldInitStmts.push_back(buildDefaultCtorCallStmt(fieldTypeName, std::move(fieldAddr)));
+        }
+    }
+
+    if (!fieldInitStmts.empty()) {
+        auto& bodyStmts = ctorFn->body->block.stmts;
+        bodyStmts.insert(
+            bodyStmts.begin(),
+            std::make_move_iterator(fieldInitStmts.begin()),
+            std::make_move_iterator(fieldInitStmts.end())
+        );
+    }
+    (void)mangledStructName;
+}
+
 void OopAndInterfacePhase::rewriteCapturesInStmt(
     Stmt* stmt,
     const std::string& thisParamName,
@@ -1420,6 +1514,18 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
             std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
             for (auto& it : stmt->var_decl.items) {
                 ctx_.recordVarStructType(it.name, stmt->var_decl.type.get());
+                if (!it.init && it.args.empty() && !it.is_array &&
+                    stmt->var_decl.type && stmt->var_decl.type->base &&
+                    stmt->var_decl.type->modifiers.empty() &&
+                    !stmt->var_decl.type->is_array && !stmt->var_decl.type->unsized_array) {
+                    const std::string& typeName = stmt->var_decl.type->base->parts.back();
+                    if (hasZeroArgConstructor(typeName)) {
+                        suffixCtorCalls.push_back(
+                            buildDefaultCtorCallStmt(typeName, ctx_.makeRefExpr(it.name))
+                        );
+                    }
+                }
+
                 if (it.init) {
                     std::vector<std::unique_ptr<Stmt>> assignInitStmts;
                     auto syntheticAssign = std::make_unique<Expr>();
@@ -1619,6 +1725,7 @@ void OopAndInterfacePhase::run(FileProgram* program) {
             }
             if (st->default_ctor) {
                 if (auto defCtorFn = lowerConstructorToFunction(st->default_ctor.get(), mangledStructName)) {
+                    injectFieldDefaultConstructors(defCtorFn.get(), st, mangledStructName);
                     nextDecls.push_back(std::move(defCtorFn));
                 }
             }
