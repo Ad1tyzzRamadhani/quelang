@@ -1334,6 +1334,7 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
                 break;
             }
             std::vector<std::unique_ptr<Stmt>> prefix;
+            collectAndLowerDirectConstructors(stmt->expr_stmt, prefix);
             if (stmt->expr_stmt && stmt->expr_stmt->kind == Expr::Kind::Lambda) {
                 if (auto lowered = lowerLambdaExpr(stmt->expr_stmt.get(), currentFunc, prefix)) {
                     stmt->expr_stmt = std::move(lowered);
@@ -1355,8 +1356,9 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
             break;
         }
         case Stmt::Kind::Return: {
-            lowerExpr(stmt->return_values.get());
             std::vector<std::unique_ptr<Stmt>> prefix;
+            collectAndLowerDirectConstructors(stmt->return_values, prefix);
+            lowerExpr(stmt->return_values.get());
             collectAndLowerInterfaceCallArgs(stmt->return_values.get(), prefix);
 
             std::string fnName = (currentFunc && currentFunc->name && !currentFunc->name->parts.empty())
@@ -1446,6 +1448,7 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
                 }
                 for (auto& a : it.args) {
                     if (a) {
+                        collectAndLowerDirectConstructors(a, prefix);
                         lowerExpr(a.get());
                         collectAndLowerInterfaceCallArgs(a.get(), prefix);
                     }
