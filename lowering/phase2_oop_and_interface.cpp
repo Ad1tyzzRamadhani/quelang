@@ -46,6 +46,15 @@ std::unique_ptr<Function> OopAndInterfacePhase::lowerConstructorToFunction(
     return fn;
 }
 
+static bool isPlainStructValueDecl(Type* type, const VarDecl::Item& item) {
+    if (!type || !type->base || type->base->parts.empty()) return false;
+    if (!type->modifiers.empty()) return false;
+    if (type->is_array || type->unsized_array) return false;
+    if (item.is_array || !item.array_dims.empty()) return false;
+    if (item.init || !item.args.empty()) return false;
+    return true;
+}
+
 void OopAndInterfacePhase::collectAndLowerDirectConstructors(
     std::unique_ptr<Expr>& expr,
     std::vector<std::unique_ptr<Stmt>>& prefixStmts
@@ -233,8 +242,7 @@ void OopAndInterfacePhase::injectFieldDefaultConstructors(
         if (!hasZeroArgConstructor(fieldTypeName)) continue;
 
         for (const auto& item : vd->items) {
-            if (item.init || !item.args.empty() || item.is_array) continue;
-
+            if (!isPlainStructValueDecl(vd->type.get(), item)) continue;
             // Buat ekspresi `&((*this).fieldName)`
             auto thisIdent = std::make_unique<Expr>();
             thisIdent->kind = Expr::Kind::Ident;
@@ -1514,10 +1522,7 @@ void OopAndInterfacePhase::lowerStmt(Stmt* stmt, Function* currentFunc) {
             std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
             for (auto& it : stmt->var_decl.items) {
                 ctx_.recordVarStructType(it.name, stmt->var_decl.type.get());
-                if (!it.init && it.args.empty() && !it.is_array &&
-                    stmt->var_decl.type && stmt->var_decl.type->base &&
-                    stmt->var_decl.type->modifiers.empty() &&
-                    !stmt->var_decl.type->is_array && !stmt->var_decl.type->unsized_array) {
+                if (isPlainStructValueDecl(stmt->var_decl.type.get(), it)) {
                     const std::string& typeName = stmt->var_decl.type->base->parts.back();
                     if (hasZeroArgConstructor(typeName)) {
                         suffixCtorCalls.push_back(
