@@ -166,6 +166,19 @@ void OopAndInterfacePhase::collectAndLowerDirectConstructors(
     }
 }
 
+void OopAndInterfacePhase::lowerParamDefaultInits(
+    std::vector<Function::Param>& params,
+    std::vector<std::unique_ptr<Stmt>>& prefixStmts
+) {
+    for (auto& p : params) {
+        ctx_.recordVarStructType(p.name, p.type.get());
+        if (p.init) {
+            collectAndLowerDirectConstructors(p.init, prefixStmts);
+            lowerExpr(p.init.get());
+            collectAndLowerInterfaceCallArgs(p.init.get(), prefixStmts);
+        }
+    }
+}
 
 void OopAndInterfacePhase::rewriteCapturesInStmt(
     Stmt* stmt,
@@ -1551,7 +1564,18 @@ void OopAndInterfacePhase::lowerFunction(Function* func) {
     for (const auto& p : func->params) {
         ctx_.recordVarStructType(p.name, p.type.get());
     }
+    std::vector<std::unique_ptr<Stmt>> paramPrefix;
+    lowerParamDefaultInits(func->params, paramPrefix);
+
     if (func->body) {
+        if (!paramPrefix.empty() && func->body->kind == Stmt::Kind::Block) {
+            auto& stmts = func->body->block.stmts;
+            stmts.insert(
+                stmts.begin(),
+                std::make_move_iterator(paramPrefix.begin()),
+                std::make_move_iterator(paramPrefix.end())
+            );
+        }
         lowerStmt(func->body.get(), func);
     }
 }
