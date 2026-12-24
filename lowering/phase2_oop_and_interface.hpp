@@ -24,6 +24,7 @@ private:
     void prepareStructMethod(Function* mfn, const std::string& mangledStructName);
     void emitInterfaceSupportDecls(const LoweringContext::InterfaceMeta& meta, std::vector<std::unique_ptr<Node>>& outDecls);
     void emitStructVtableInstance(const std::string& mangledStructName, const std::string& ifaceName, std::vector<std::unique_ptr<Node>>& outDecls);
+    void collectAndLowerDirectConstructors(std::unique_ptr<Expr>& expr, std::vector<std::unique_ptr<Stmt>>& prefixStmts);
 
     void lowerArrowInPostfix(Expr* expr);
     bool tryLowerInterfaceAssign(Expr* assignExpr, std::vector<std::unique_ptr<Stmt>>& outStmts);
