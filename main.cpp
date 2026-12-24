@@ -167,7 +167,7 @@ bool compileSingleQToCro(const std::string& qFile,
     outFile << outputcru;
     outFile.close();
 
-    std::cout << "[CRU] Generated IR: " << croOutputFile << " (from " << qFile << ")\n";
+    if (comdbg) std::cout << "[CRU] Generated IR: " << croOutputFile << " (from " << qFile << ")\n";
     return true;
 }
 
