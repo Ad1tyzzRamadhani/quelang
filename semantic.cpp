@@ -1901,7 +1901,8 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::analyzeExpr(Expr* expr) {
 
         case Expr::Kind::New:
             return analyzeNew(expr);
-
+        
+        case Expr::Kind::Lambda:
         case Expr::Kind::Move: {
             Expr* target_expr = expr->unary.expr.get();
             TypeView t = analyzeExpr(target_expr);
