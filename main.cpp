@@ -326,7 +326,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
 
-            std::cout << "[SUCCESS] Compiled object file via ./cru: " << object_output_file << "\n";
+            if (comdbg) std::cout << "[SUCCESS] Compiled object file via ./cru: " << object_output_file << "\n";
         } else if (!binary_output_file.empty()) {
             for (std::size_t i = 0; i < qFiles.size(); ++i) {
                 std::string tempObjName = fs::path(qFiles[i]).stem().string() + "_" + std::to_string(i) + ".o";
@@ -347,7 +347,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
 
-            std::cout << "[SUCCESS] Built executable via ./cru: " << binary_output_file << "\n";
+            if (comdbg) std::cout << "[SUCCESS] Built executable via ./cru: " << binary_output_file << "\n";
         } else if (!cro_output_file.empty() && qFiles.size() > 1) {
             std::ofstream merged(cro_output_file);
             if (!merged) {
@@ -359,7 +359,7 @@ int main(int argc, char* argv[]) {
                 merged << in.rdbuf() << "\n";
                 cleaner.add(cro);
             }
-            std::cout << "[CRU] Merged IR written to " << cro_output_file << "\n";
+            if (comdbg) std::cout << "[CRU] Merged IR written to " << cro_output_file << "\n";
         }
 
         return 0;
