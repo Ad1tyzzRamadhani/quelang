@@ -14,6 +14,10 @@ private:
     std::unordered_map<std::string, std::string> active_capture_fields_; // capName -> envFieldName
     std::unordered_map<std::string, bool> active_capture_by_ref_;
 
+    bool hasZeroArgConstructor(const std::string& structName) const;
+    std::unique_ptr<Stmt> buildDefaultCtorCallStmt(const std::string& structName, std::unique_ptr<Expr> targetPtrExpr);
+    void injectFieldDefaultConstructors(Function* ctorFn, StructDef* st, const std::string& mangledStructName);
+
     std::unique_ptr<Type> inferCaptureFieldType(const Expr::LambdaCapture& cap, Function* currentFunc);
     std::string inferCaptureFieldIrType(const Expr::LambdaCapture& cap, Function* currentFunc);
     void rewriteCapturesInStmt(Stmt* stmt, const std::string& envParamName, const std::unordered_map<std::string, bool>& captureByRef);
