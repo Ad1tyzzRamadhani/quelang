@@ -141,6 +141,15 @@ std::string getArrayLiteralType(Expr* expr) {
     return "[" + std::to_string(n) + "]" + elemType;
 }
 
+// Tambahkan helper kecil di bagian private:
+bool isArrayTypeStr(const std::string& t) const {
+    return !t.empty() && t.rfind("[", 0) == 0;
+}
+
+std::string toCruParamType(const std::string& t) const {
+    return isArrayTypeStr(t) ? "ptr" : t;
+}
+
 void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const std::string& arrayType) {
     if (!expr || expr->kind != Expr::Kind::ArrayLiteral) return;
     size_t n = expr->array_items.size();
@@ -185,6 +194,22 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
         if (!argExpr) return "0";
         Expr* unwrapped = unwrapGroup(argExpr);
 
+        std::string argType = getExprType(unwrapped);
+        if (isArrayTypeStr(argType)) {
+            if (unwrapped->kind == Expr::Kind::Ident && unwrapped->ident && !unwrapped->ident->parts.empty()) {
+                std::string varName = unwrapped->ident->parts.back();
+                std::string varReg, varType;
+                if (lookupVar(varName, varReg, varType)) {
+                    return varReg;
+                }
+                if (globalTypes_.count(varName)) {
+                    std::string addrRes = freshTemp();
+                    out_ << "    " << addrRes << " = global addr @" << varName << "\n";
+                    return addrRes;
+                }
+            }
+            return emitExpr(argExpr);
+        }
         if (expectsRef) {
             if (unwrapped->kind == Expr::Kind::Unary && unwrapped->unary.op == UnaryOp::Ref) {
                 return emitExpr(unwrapped);
@@ -254,20 +279,23 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
     }
 
     bool lookupVar(const std::string& name, std::string& outReg, std::string& outType) {
-        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            if (it->find(name) != it->end()) {
-                outReg = (*it)[name];
-                for (auto tit = scopeTypes_.rbegin(); tit != scopeTypes_.rend(); ++tit) {
-                    if (tit->find(name) != tit->end()) {
-                        outType = (*tit)[name];
-                        break;
-                    }
+        for (size_t idx = scopes_.size(); idx > 0; --idx) {
+            size_t i = idx - 1;
+            auto it = scopes_[i].find(name);
+            if (it != scopes_[i].end()) {
+                outReg = it->second;
+                auto tit = scopeTypes_[i].find(name);
+                if (tit != scopeTypes_[i].end()) {
+                    outType = tit->second;
+                } else if (symbolTypes_.count(name)) {
+                    outType = symbolTypes_[name];
                 }
                 return true;
             }
         }
         return false;
     }
+
 
     bool endsWithReturn(Stmt* stmt) {
         if (!stmt) return false;
@@ -1047,7 +1075,12 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
                 if (kind == TypeQualifier::Const) is_const = true;
             }
 
-            if (!is_const) {
+            std::string pType = emitType(p.type.get());
+            if (isArrayTypeStr(pType)) {
+                // Parameter array di-pass sebagai ptr; pertahankan pointer langsung di scope
+                scopes_.back()[p.name] = "%" + p.name;
+                scopeTypes_.back()[p.name] = pType;
+            } else if (!is_const) {
                 std::string pType = emitType(p.type.get());
                 std::string stackReg = freshTemp();
                 out_ << "    " << stackReg << " = alloca " << pType << "\n";
@@ -2469,6 +2502,13 @@ void emitGlobalVar(VarDecl* varDecl) {
         nextOp->kind == Expr::PostfixOp::Kind::SafeArrow ||
         nextOp->kind == Expr::PostfixOp::Kind::Call
     );
+
+                    if (currentType == "ptr" && !isArrayTypeStr(currentType) &&
+                    !expr->postfix.ops.empty() &&
+                    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
+                    // Hanya load ptr jika memang pointer ke pointer/elemen, bukan alamat array langsung
+                }
+
 
     if (nextIsFieldOrCall && structDefinitions_.count(elemType)) {
         // elemAddrRes sudah bertipe ptr ke struct elemType
