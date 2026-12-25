@@ -18,7 +18,7 @@ enum class TokenType {
     ARROW,
 
     KW_IF, KW_ELIF, KW_ELSE,
-    KW_WHILE, KW_DO,
+    KW_WHILE, KW_DO, KW_MUTABLE,
     KW_RETURN, KW_BREAK, KW_CONTINUE,
     KW_STRUCT, KW_ENUM, KW_NAMESPACE, KW_WRAP, 
     KW_USE, KW_AS, KW_DROP, KW_UNION, KW_LAMBDA,
@@ -395,7 +395,7 @@ const std::unordered_map<std::string,TokenType> Lexer::keyword_map={
     {"true",TokenType::KW_TRUE},{"false",TokenType::KW_FALSE},{"null",TokenType::KW_NULL},
     {"public",TokenType::KW_PUBLIC},{"static",TokenType::KW_STATIC},{"this",TokenType::KW_THIS},
     {"const",TokenType::KW_CONST},{"volatile",TokenType::KW_VOLATILE},{"wrap",TokenType::KW_WRAP}, 
-    {"and",TokenType::KW_AND},{"or",TokenType::KW_OR},{"xor",TokenType::KW_XOR},
+    {"and",TokenType::KW_AND},{"or",TokenType::KW_OR},{"xor",TokenType::KW_XOR},{"mutable",TokenType::KW_MUTABLE},
     {"noreturn",TokenType::KW_NORETURN},{"extern",TokenType::KW_EXTERN},{"move",TokenType::KW_MOVE},
     {"default",TokenType::KW_DEFAULT},{"atomic",TokenType::KW_ATOMIC},{"restrict",TokenType::KW_RESTRICT},
     {"not", TokenType::KW_NOT},{"switch",TokenType::KW_SWITCH},{"case",TokenType::KW_CASE},{"none",TokenType::KW_NONE},
