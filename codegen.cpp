@@ -1050,6 +1050,7 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
         for (size_t i = 0; i < func->params.size(); ++i) {
             const auto& p = func->params[i];
             std::string pType = emitType(p.type.get());
+            std::string cruParamType = toCruParamType(pType);
             paramTypes_[p.name] = pType;
             std::string fpRet = extractFuncPtrReturnType(p.type.get());
             if (!fpRet.empty()) paramFuncReturnTypes_[p.name] = fpRet;
@@ -1059,7 +1060,7 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
             scopes_.back()[p.name] = "%" + p.name;
             scopeTypes_.back()[p.name] = pType;
             recordPointerStructType(p.name, p.type.get());
-            out_ << pType  << " " + p.name;
+            out_ << cruParamType  << " " + p.name;
             if (i + 1 < func->params.size()) out_ << ", ";
         }
         out_ << ")\n";
@@ -1722,6 +1723,8 @@ void emitGlobalVar(VarDecl* varDecl) {
                 out_ << "    jmp " << condLabel << "\n";
 
                 out_ << endLabel << ":\n";
+                loopCondLabels_.pop_back();
+                loopEndLabels_.pop_back();
                 break;
             }
             case Stmt::Kind::Label:
@@ -2433,6 +2436,20 @@ void emitGlobalVar(VarDecl* varDecl) {
                     else if (globalFuncReturnTypes_.count(baseName)) pendingFuncRetType = globalFuncReturnTypes_[baseName];
                 }
 
+                if (currentType == "ptr" && !isArrayTypeStr(currentType) &&
+    !expr->postfix.ops.empty() &&
+    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
+    bool isLocalOrParamPtr =
+        (paramTypes_.count(baseName) && paramTypes_[baseName] == "ptr") ||
+        (symbolTypes_.count(baseName) && symbolTypes_[baseName] == "ptr");
+    if (isLocalOrParamPtr) {
+        std::string loadedPtr = freshTemp();
+        out_ << "    " << loadedPtr << " = load ptr " << currentReg << "\n";
+        currentReg = loadedPtr;
+    }
+}
+
+
                 if (currentType == "ptr" && !expr->postfix.ops.empty() &&
                     expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
                     std::string loadedPtr = freshTemp();
@@ -2502,13 +2519,6 @@ void emitGlobalVar(VarDecl* varDecl) {
         nextOp->kind == Expr::PostfixOp::Kind::SafeArrow ||
         nextOp->kind == Expr::PostfixOp::Kind::Call
     );
-
-                    if (currentType == "ptr" && !isArrayTypeStr(currentType) &&
-                    !expr->postfix.ops.empty() &&
-                    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
-                    // Hanya load ptr jika memang pointer ke pointer/elemen, bukan alamat array langsung
-                }
-
 
     if (nextIsFieldOrCall && structDefinitions_.count(elemType)) {
         // elemAddrRes sudah bertipe ptr ke struct elemType
