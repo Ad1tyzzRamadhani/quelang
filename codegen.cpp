@@ -1610,55 +1610,57 @@ void emitGlobalVar(VarDecl* varDecl) {
 
 
             case Stmt::Kind::SwitchCase: {
-                std::string switchExprVal = emitExpr(stmt->switch_stmt.expr.get());
-                std::string switchEndLabel = freshTemp(true) + "_switch_end";
-                loopEndLabels_.push_back(switchEndLabel);
+    std::string switchExprVal = emitExpr(stmt->switch_stmt.expr.get());
+    std::string switchType = getExprType(stmt->switch_stmt.expr.get());
+    std::string switchEndLabel = freshTemp(true) + "_switch_end";
+    loopEndLabels_.push_back(switchEndLabel);
 
-                for (size_t i = 0; i < stmt->switch_stmt.cases.size(); ++i) {
-                    const auto& c = stmt->switch_stmt.cases[i];
-                    std::string caseBodyLabel = freshTemp(true) + "_case_" + std::to_string(i);
-                    std::string nextCheckLabel = (i + 1 < stmt->switch_stmt.cases.size()) 
-                                                 ? freshTemp(true) + "_case_check_" + std::to_string(i + 1) 
-                                                 : switchEndLabel;
+    for (size_t i = 0; i < stmt->switch_stmt.cases.size(); ++i) {
+        const auto& c = stmt->switch_stmt.cases[i];
+        std::string caseBodyLabel = freshTemp(true) + "_case_" + std::to_string(i);
+        std::string nextCheckLabel = (i + 1 < stmt->switch_stmt.cases.size())
+                                     ? freshTemp(true) + "_case_check_" + std::to_string(i + 1)
+                                     : switchEndLabel;
 
-                    if (c.is_default) {
-                        out_ << "    jmp " << caseBodyLabel << "\n";
-                    } else {
-                        for (size_t v = 0; v < c.values.size(); ++v) {
-                            std::string valStr = "0";
-                            if (c.values[v]->kind == Expr::Kind::Literal && c.values[v]->literal) {
-                                valStr = c.values[v]->literal->value;
-                            }
-                            
-                            std::string cmpRes = freshTemp();
-                            out_ << "    " << cmpRes << " = eq i32 " << switchExprVal << ", " << valStr << "\n";
-                            
-                            std::string evalNext = (v + 1 < c.values.size()) ? freshTemp(true) + "_val_next" : nextCheckLabel;
-                            out_ << "    br_if " << cmpRes << ", " << caseBodyLabel << ", " << evalNext << "\n";
-                            
-                            if (v + 1 < c.values.size()) {
-                                out_ << evalNext << ":\n";
-                            }
-                        }
-                    }
+        if (c.is_default) {
+            out_ << "    jmp " << caseBodyLabel << "\n";
+        } else {
+            for (size_t v = 0; v < c.values.size(); ++v) {
+                // Evaluasi sebagai Expr penuh (mendukung Literal, Enum, Ident, Binary, dsb.)
+                std::string valStr = emitExpr(c.values[v].get());
 
-                    out_ << caseBodyLabel << ":\n";
-                    if (c.body) {
-                        emitStmt(c.body.get());
-                    }
-                    if (!endsWithReturn(c.body.get())) {
-                        out_ << "    jmp " << switchEndLabel << "\n";
-                    }
+                std::string cmpRes = freshTemp();
+                out_ << "    " << cmpRes << " = eq " << switchType << " "
+                     << switchExprVal << ", " << valStr << "\n";
 
-                    if (i + 1 < stmt->switch_stmt.cases.size()) {
-                        out_ << nextCheckLabel << ":\n";
-                    }
+                std::string evalNext = (v + 1 < c.values.size())
+                                       ? freshTemp(true) + "_val_next"
+                                       : nextCheckLabel;
+                out_ << "    br_if " << cmpRes << ", " << caseBodyLabel << ", " << evalNext << "\n";
+
+                if (v + 1 < c.values.size()) {
+                    out_ << evalNext << ":\n";
                 }
-
-                out_ << switchEndLabel << ":\n";
-                loopEndLabels_.pop_back();
-                break;
             }
+        }
+
+        out_ << caseBodyLabel << ":\n";
+        if (c.body) {
+            emitStmt(c.body.get());
+        }
+        if (!endsWithReturn(c.body.get())) {
+            out_ << "    jmp " << switchEndLabel << "\n";
+        }
+
+        if (i + 1 < stmt->switch_stmt.cases.size()) {
+            out_ << nextCheckLabel << ":\n";
+        }
+    }
+
+    out_ << switchEndLabel << ":\n";
+    loopEndLabels_.pop_back();
+    break;
+}
 
             case Stmt::Kind::Break:
                 if (!loopEndLabels_.empty()) {
