@@ -130,6 +130,47 @@ private:
         return "i32";
     }
 
+    // Tambahkan di bagian private: helper tipe & emit array literal (termasuk multi-dimensi)
+std::string getArrayLiteralType(Expr* expr) {
+    if (!expr || expr->kind != Expr::Kind::ArrayLiteral) return "i32";
+    size_t n = expr->array_items.size();
+    std::string elemType = "i32";
+    if (n > 0 && expr->array_items[0]) {
+        elemType = getExprType(expr->array_items[0].get());
+    }
+    return "[" + std::to_string(n) + "]" + elemType;
+}
+
+void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const std::string& arrayType) {
+    if (!expr || expr->kind != Expr::Kind::ArrayLiteral) return;
+    size_t n = expr->array_items.size();
+
+    std::string elemType = "i32";
+    if (arrayType.rfind("[", 0) == 0) {
+        size_t closeBracket = arrayType.find(']');
+        if (closeBracket != std::string::npos) {
+            elemType = arrayType.substr(closeBracket + 1);
+        }
+    } else if (n > 0 && expr->array_items[0]) {
+        elemType = getExprType(expr->array_items[0].get());
+    }
+
+    for (size_t i = 0; i < n; ++i) {
+        Expr* itemExpr = expr->array_items[i].get();
+        std::string elemAddrRes = freshTemp();
+        out_ << "    " << elemAddrRes << " = elem addr " << elemType << " " << arrayAddrReg << ", " << i << "\n";
+
+        if (itemExpr && itemExpr->kind == Expr::Kind::ArrayLiteral && elemType.rfind("[", 0) == 0) {
+            // Sub-array multi-dimensi: isi langsung ke alamat sub-array
+            emitArrayLiteralElements(itemExpr, elemAddrRes, elemType);
+        } else {
+            std::string valRes = emitExpr(itemExpr);
+            out_ << "    store " << elemType << " " << valRes << ", " << elemAddrRes << "\n";
+        }
+    }
+}
+
+
     std::string loadReferenceTargetAddr(const std::string& name) {
         std::string varReg, varType;
         if (lookupVar(name, varReg, varType)) {
@@ -640,6 +681,8 @@ private:
                     return getExprType(expr->group.expr.get());
                 }
                 return "i32";
+            case Expr::Kind::ArrayLiteral:
+                return getArrayLiteralType(expr);
             case Expr::Kind::Intrinsic:
                 if (expr->intrinsic.type) {
                     return emitType(expr->intrinsic.type.get());
@@ -815,35 +858,41 @@ private:
             }
         }
 
-        if (type->is_array) {
-            if (type->array_dims.empty()) {
-                return "ptr";
-            }
-
-            std::string sizeStr = type->array_dims[0]->value;
-            std::string elemType = "i32";
-
-            if (has_pointer) {
-                elemType = "ptr";
-            } else if (type->base && !type->base->parts.empty()) {
-                std::string name = type->base->parts.back();
-                if (name == "int") elemType = "i32";
-                else if (name == "char") elemType = "i8";
-                else if (name == "short") elemType = "i16";
-                else if (name == "long") elemType = "i64";
-                else if (name == "unchar") elemType = "u8";
-                else if (name == "unshort") elemType = "u16";
-                else if (name == "unint") elemType = "u32";
-                else if (name == "unlong") elemType = "u64";
-                else if (name == "isize") elemType = "isize";
-                else if (name == "usize") elemType = "usize";
-                else if (name == "float") elemType = "f32";
-                else if (name == "flong") elemType = "f64";
-                else if (name == "bool") elemType = "bool";
-                else elemType = name;
-            }
-            return "[" + sizeStr + "]" + elemType;
+            if (type->is_array) {
+        if (type->array_dims.empty()) {
+            return "ptr";
         }
+
+        std::string elemType = "i32";
+        if (has_pointer) {
+            elemType = "ptr";
+        } else if (type->base && !type->base->parts.empty()) {
+            std::string name = type->base->parts.back();
+            if (name == "int") elemType = "i32";
+            else if (name == "char") elemType = "i8";
+            else if (name == "short") elemType = "i16";
+            else if (name == "long") elemType = "i64";
+            else if (name == "unchar") elemType = "u8";
+            else if (name == "unshort") elemType = "u16";
+            else if (name == "unint") elemType = "u32";
+            else if (name == "unlong") elemType = "u64";
+            else if (name == "isize") elemType = "isize";
+            else if (name == "usize") elemType = "usize";
+            else if (name == "float") elemType = "f32";
+            else if (name == "flong") elemType = "f64";
+            else if (name == "bool") elemType = "bool";
+            else elemType = name;
+        }
+
+        std::string result = elemType;
+        for (auto it = type->array_dims.rbegin(); it != type->array_dims.rend(); ++it) {
+            if (*it) {
+                result = "[" + (*it)->value + "]" + result;
+            }
+        }
+        return result;
+    }
+
 
         if (has_pointer) {
             return "ptr";
@@ -1183,7 +1232,9 @@ void emitGlobalVar(VarDecl* varDecl) {
                         int totalSize = std::stoi(sizeStr);
                         out_ << "    " << reg << " = alloca " << t << "\n";
 
-                        if (item.init && item.init->kind == Expr::Kind::Literal &&
+                        if (item.init && item.init->kind == Expr::Kind::ArrayLiteral) {
+                            emitArrayLiteralElements(item.init.get(), reg, t);
+                        } else if (item.init && item.init->kind == Expr::Kind::Literal &&
                             item.init->literal->kind == Literal::Kind::String) {
                             std::string strVal = item.init->literal->value;
                             std::string elemType = "i32";
@@ -1792,25 +1843,13 @@ void emitGlobalVar(VarDecl* varDecl) {
             }
 
             case Expr::Kind::ArrayLiteral: {
-                std::string allocRes = freshTemp();
-                size_t size = expr->array_items.size();
-                
-                std::string elemType = "i32";
-                if (!expr->array_items.empty() && expr->array_items[0]) {
-                    elemType = getExprType(expr->array_items[0].get());
-                }
+            std::string arrType = getArrayLiteralType(expr);
+            std::string allocRes = freshTemp();
+            out_ << "    " << allocRes << " = alloca " << arrType << "\n";
+            emitArrayLiteralElements(expr, allocRes, arrType);
+            return allocRes;
+        }
 
-                out_ << "    " << allocRes << " = alloca [" << size << "]" << elemType << "\n";
-                
-                for (size_t i = 0; i < size; ++i) {
-                    std::string valRes = emitExpr(expr->array_items[i].get());
-                    std::string elemAddrRes = freshTemp();
-                    
-                    out_ << "    " << elemAddrRes << " = elem addr " << elemType << " " << allocRes << ", " << i << "\n";
-                    out_ << "    store " << elemType << " " << valRes << ", " << elemAddrRes << "\n";
-                }
-                return allocRes;
-            }
 
             case Expr::Kind::Group:
                 if (expr->group.expr) {
