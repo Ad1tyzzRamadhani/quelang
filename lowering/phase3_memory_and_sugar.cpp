@@ -739,6 +739,7 @@ void MemoryAndSugarPhase::lowerStmt(Stmt* stmt) {
         case Stmt::Kind::VarDecl: {
             ctx_.recordVarStructType("", stmt->var_decl.type.get());
             std::vector<std::unique_ptr<Stmt>> prefix;
+            std::vector<std::unique_ptr<Stmt>> suffixCtorCalls;
             std::vector<std::unique_ptr<Stmt>> expandedDecls;
 
             for (auto& it : stmt->var_decl.items) {
