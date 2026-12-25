@@ -72,6 +72,7 @@ private:
     std::unordered_map<std::string, std::string> symbolElementTypes_;
     std::unordered_map<std::string, bool> referenceVars_;
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> enumConstants_;
 
     std::ostringstream out_;
     int tempCounter_ = 0;
@@ -333,18 +334,35 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
         }
     }
 
-    void emitEnum(EnumDef* enumDef) {
-        std::string name = qualifyName(enumDef->name.get(), "AnonymousEnum");
-        int currentValue = 0;
-        for (const auto& item : enumDef->items) {
-            if (item.value && item.value->kind == Expr::Kind::Literal && item.value->literal) {
+void emitEnum(EnumDef* enumDef) {
+    std::string name = qualifyName(enumDef->name.get(), "AnonymousEnum");
+    int currentValue = 0;
+    for (const auto& item : enumDef->items) {
+        std::string valStr;
+        if (item.value) {
+            if (item.value->kind == Expr::Kind::Literal && item.value->literal) {
                 currentValue = std::stoi(item.value->literal->value);
+                valStr = std::to_string(currentValue);
+            } else if (item.value->kind == Expr::Kind::Unary &&
+                       item.value->unary.op == UnaryOp::Neg &&
+                       item.value->unary.expr &&
+                       item.value->unary.expr->kind == Expr::Kind::Literal) {
+                currentValue = -std::stoi(item.value->unary.expr->literal->value);
+                valStr = std::to_string(currentValue);
+            } else {
+                valStr = emitExpr(item.value.get());
             }
-            out_ << "constant " << name << "_" << item.name << ": i32 = " << currentValue << "\n";
-            currentValue++;
+        } else {
+            valStr = std::to_string(currentValue);
         }
-        out_ << "\n";
+        std::string constName = name + "_" + item.name;
+        out_ << "constant " << constName << ": i32 = " << valStr << "\n";
+        enumConstants_[name][item.name] = valStr;
+        currentValue++;
     }
+    out_ << "\n";
+}
+
 
     void recordPointerStructType(const std::string& name, Type* type) {
     if (!type || !type->base || type->base->parts.empty()) return;
@@ -2391,6 +2409,16 @@ void emitGlobalVar(VarDecl* varDecl) {
                     unwrappedBase->ident && !unwrappedBase->ident->parts.empty()) {
                     baseName = unwrappedBase->ident->parts.back();
                 }
+
+                if (!baseName.empty() && enumConstants_.count(baseName) &&
+    expr->postfix.ops.size() == 1 &&
+    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::MemberAccess) {
+    std::string itemName = expr->postfix.ops[0].name;
+    if (enumConstants_[baseName].count(itemName)) {
+        return enumConstants_[baseName][itemName];
+    }
+}
+
 
                 std::string currentReg = "%" + baseName;
                 std::string currentType = "i32";
