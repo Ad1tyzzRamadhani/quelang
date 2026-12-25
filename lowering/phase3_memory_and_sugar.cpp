@@ -861,7 +861,7 @@ void MemoryAndSugarPhase::lowerStmt(Stmt* stmt) {
                 } else {
                     std::string ctorStructName;
 std::vector<std::unique_ptr<Expr>> ctorArgs;
-bool shouldCallCtorAfterInit = false;
+bool shouldCallNewCtor = false;
 
 if (it.init && it.init->kind == Expr::Kind::New && it.init->new_expr.array_dims.empty()) {
     std::string rawT = (it.init->new_expr.type && !it.init->new_expr.type->parts.empty())
@@ -872,21 +872,23 @@ if (it.init && it.init->kind == Expr::Kind::New && it.init->new_expr.array_dims.
         for (auto& a : it.init->new_expr.args) {
             ctorArgs.push_back(ctx_.cloneExpr(a.get()));
         }
-        shouldCallCtorAfterInit = true;
+        shouldCallNewCtor = true;
     }
 }
-                    if (it.init) {
-                        lowerExpr(it.init.get());
-                        collectAndLowerCoalesceInExpr(it.init.get(), prefix);
-                    }
-                    for (auto& a : it.args) {
-                        if (a) {
-                            lowerExpr(a.get());
-                            collectAndLowerCoalesceInExpr(a.get(), prefix);
-                        }
-                    }
-                    if (shouldCallCtorAfterInit) {
-    auto ctorCallExpr = makeConstructCallExpr(
+
+if (it.init) {
+    lowerExpr(it.init.get());
+    collectAndLowerCoalesceInExpr(it.init.get(), prefix);
+}
+for (auto& a : it.args) {
+    if (a) {
+        lowerExpr(a.get());
+        collectAndLowerCoalesceInExpr(a.get(), prefix);
+    }
+}
+
+if (shouldCallNewCtor) {
+    auto ctorCallExpr = buildNewCtorCallExpr(
         ctx_,
         ctorStructName,
         ctx_.makeIdentExpr(it.name, false),
@@ -897,7 +899,7 @@ if (it.init && it.init->kind == Expr::Kind::New && it.init->new_expr.array_dims.
     callStmt->kind = Stmt::Kind::ExprStmt;
     callStmt->expr_stmt = std::move(ctorCallExpr);
     suffixCtorCalls.push_back(std::move(callStmt));
-                    }
+}
                 }
             }
 
