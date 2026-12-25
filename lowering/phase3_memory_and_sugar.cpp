@@ -138,6 +138,27 @@ void MemoryAndSugarPhase::lowerNewExpr(Expr* expr) {
     }
 }
 
+// Helper lokal di phase3_memory_and_sugar.cpp
+static std::unique_ptr<Expr> buildNewCtorCallExpr(
+    LoweringContext& ctx,
+    const std::string& structName,
+    std::unique_ptr<Expr> targetPtrExpr,
+    std::vector<std::unique_ptr<Expr>>& args
+) {
+    auto callExpr = std::make_unique<Expr>();
+    callExpr->kind = Expr::Kind::Postfix;
+    callExpr->postfix.base = ctx.makeIdentExpr(structName + "_construct", false);
+
+    Expr::PostfixOp callOp;
+    callOp.kind = Expr::PostfixOp::Kind::Call;
+    callOp.args.push_back(std::move(targetPtrExpr));
+    for (auto& a : args) {
+        callOp.args.push_back(std::move(a));
+    }
+    callExpr->postfix.ops.push_back(std::move(callOp));
+    return callExpr;
+}
+
 void MemoryAndSugarPhase::lowerDropStmt(Stmt* stmt) {
     if (!stmt || stmt->kind != Stmt::Kind::Drop) return;
 
@@ -838,6 +859,22 @@ void MemoryAndSugarPhase::lowerStmt(Stmt* stmt) {
                     whileStmt->while_stmt.body = std::move(bodyBlock);
                     expandedDecls.push_back(std::move(whileStmt));
                 } else {
+                    std::string ctorStructName;
+std::vector<std::unique_ptr<Expr>> ctorArgs;
+bool shouldCallCtorAfterInit = false;
+
+if (it.init && it.init->kind == Expr::Kind::New && it.init->new_expr.array_dims.empty()) {
+    std::string rawT = (it.init->new_expr.type && !it.init->new_expr.type->parts.empty())
+        ? it.init->new_expr.type->parts.back() : "";
+    std::string resT = ctx_.resolveKnownStructName(rawT);
+    ctorStructName = !resT.empty() ? resT : rawT;
+    if (!ctorStructName.empty() && ctx_.struct_has_ctor_.count(ctorStructName) > 0) {
+        for (auto& a : it.init->new_expr.args) {
+            ctorArgs.push_back(ctx_.cloneExpr(a.get()));
+        }
+        shouldCallCtorAfterInit = true;
+    }
+}
                     if (it.init) {
                         lowerExpr(it.init.get());
                         collectAndLowerCoalesceInExpr(it.init.get(), prefix);
@@ -848,24 +885,39 @@ void MemoryAndSugarPhase::lowerStmt(Stmt* stmt) {
                             collectAndLowerCoalesceInExpr(a.get(), prefix);
                         }
                     }
+                    if (shouldCallCtorAfterInit) {
+    auto ctorCallExpr = makeConstructCallExpr(
+        ctx_,
+        ctorStructName,
+        ctx_.makeIdentExpr(it.name, false),
+        ctorArgs
+    );
+    lowerExpr(ctorCallExpr.get());
+    auto callStmt = std::make_unique<Stmt>();
+    callStmt->kind = Stmt::Kind::ExprStmt;
+    callStmt->expr_stmt = std::move(ctorCallExpr);
+    suffixCtorCalls.push_back(std::move(callStmt));
+                    }
                 }
             }
 
             if (!expandedDecls.empty()) {
-                auto blk = std::make_unique<Stmt>();
-                blk->kind = Stmt::Kind::Block;
-                for (auto& d : expandedDecls) blk->block.stmts.push_back(std::move(d));
-                *stmt = std::move(*blk);
-            } else if (!prefix.empty()) {
-                auto blk = std::make_unique<Stmt>();
-                blk->kind = Stmt::Kind::Block;
-                for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
-                auto declStmt = std::make_unique<Stmt>();
-                declStmt->kind = Stmt::Kind::VarDecl;
-                declStmt->var_decl = std::move(stmt->var_decl);
-                blk->block.stmts.push_back(std::move(declStmt));
-                *stmt = std::move(*blk);
-            }
+    auto blk = std::make_unique<Stmt>();
+    blk->kind = Stmt::Kind::Block;
+    for (auto& d : expandedDecls) blk->block.stmts.push_back(std::move(d));
+    *stmt = std::move(*blk);
+} else if (!prefix.empty() || !suffixCtorCalls.empty()) {
+    auto blk = std::make_unique<Stmt>();
+    blk->kind = Stmt::Kind::Block;
+    for (auto& p : prefix) blk->block.stmts.push_back(std::move(p));
+    auto declStmt = std::make_unique<Stmt>();
+    declStmt->kind = Stmt::Kind::VarDecl;
+    declStmt->var_decl = std::move(stmt->var_decl);
+    blk->block.stmts.push_back(std::move(declStmt));
+    for (auto& cStmt : suffixCtorCalls) blk->block.stmts.push_back(std::move(cStmt));
+    *stmt = std::move(*blk);
+}
+
             break;
         }
         case Stmt::Kind::Block:
