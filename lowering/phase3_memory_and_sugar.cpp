@@ -18,6 +18,45 @@ void MemoryAndSugarPhase::lowerNewExpr(Expr* expr) {
     if (!resolvedStruct.empty()) typeName = resolvedStruct;
 
     bool isArrayAlloc = !expr->new_expr.array_dims.empty();
+    bool isByteSizeAlloc = !isArrayAlloc &&
+        (expr->new_expr.alloc_size != nullptr ||
+         (typeName.empty() && expr->new_expr.args.size() == 1));
+
+    if (isByteSizeAlloc) {
+        std::unique_ptr<Expr> sizeArg;
+        if (expr->new_expr.alloc_size) {
+            auto litExpr = std::make_unique<Expr>();
+            litExpr->kind = Expr::Kind::Literal;
+            litExpr->file = expr->new_expr.alloc_size->file;
+            litExpr->line_start = expr->new_expr.alloc_size->line_start;
+            litExpr->column_start = expr->new_expr.alloc_size->column_start;
+            litExpr->literal = std::make_unique<Literal>(*expr->new_expr.alloc_size);
+            sizeArg = std::move(litExpr);
+        } else {
+            sizeArg = std::move(expr->new_expr.args[0]);
+        }
+
+        auto callAlloc = std::make_unique<Expr>();
+        callAlloc->kind = Expr::Kind::Postfix;
+        callAlloc->postfix.base = ctx_.makeIdentExpr("__qalloc", false);
+
+        Expr::PostfixOp callOp;
+        callOp.kind = Expr::PostfixOp::Kind::Call;
+        callOp.args.push_back(std::move(sizeArg));
+        callAlloc->postfix.ops.push_back(std::move(callOp));
+
+        auto castExpr = std::make_unique<Expr>();
+        castExpr->kind = Expr::Kind::Cast;
+        castExpr->cast.base = std::move(callAlloc);
+
+        auto targetType = std::make_unique<Type>();
+        targetType->base = std::make_unique<QualifiedName>();
+        targetType->base->parts = {"ptr"};
+        castExpr->cast.target = std::move(targetType);
+
+        *expr = std::move(*castExpr);
+        return;
+    }
 
     if (!isArrayAlloc) {
         auto targetTypeObj = std::make_unique<Type>();
