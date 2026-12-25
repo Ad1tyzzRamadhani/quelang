@@ -22,6 +22,8 @@ public:
         structDefinitions_.clear();
         pointerStructTypes_.clear();
         referenceVars_.clear();
+        enumConstants_.clear();
+        enumUnderlyingTypes_.clear();
 
         if(!nostd) {
         functionReturnTypes_["__panic"] = "void";
@@ -39,6 +41,20 @@ public:
         }
 
         for (const auto& node : program->decls) {
+            if (auto enumDef = dynamic_cast<EnumDef*>(node.get())) {
+                std::string eName = qualifyName(enumDef->name.get(), "AnonymousEnum");
+                std::string uType = "i32";
+                if (enumDef->underlying_type) {
+                    std::string mapped = emitType(enumDef->underlying_type.get());
+                    if (!mapped.empty() && mapped != "void") {
+                        uType = mapped;
+                    }
+                }
+                enumUnderlyingTypes_[eName] = uType;
+                if (enumDef->name && !enumDef->name->parts.empty()) {
+                    enumUnderlyingTypes_[enumDef->name->parts.back()] = uType;
+                }
+            }
             if (auto structDef = dynamic_cast<StructDef*>(node.get())) {
                 emitStruct(structDef);
             } else if (auto unionDef = dynamic_cast<UnionDef*>(node.get())) {
@@ -73,6 +89,7 @@ private:
     std::unordered_map<std::string, bool> referenceVars_;
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> enumConstants_;
+    std::unordered_map<std::string, std::string> enumUnderlyingTypes_;
 
     std::ostringstream out_;
     int tempCounter_ = 0;
@@ -336,6 +353,12 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
 
 void emitEnum(EnumDef* enumDef) {
     std::string name = qualifyName(enumDef->name.get(), "AnonymousEnum");
+    std::string eType = "i32";
+    if (enumUnderlyingTypes_.count(name)) {
+        eType = enumUnderlyingTypes_[name];
+    } else if (enumDef->underlying_type) {
+        eType = emitType(enumDef->underlying_type.get());
+    }
     int currentValue = 0;
     for (const auto& item : enumDef->items) {
         std::string valStr;
@@ -742,6 +765,17 @@ void emitEnum(EnumDef* enumDef) {
                     }
                 }
 
+                // 4. Di getExprType(Expr* expr): pada case Expr::Kind::Postfix:
+if (!baseName.empty() && enumConstants_.count(baseName) &&
+    expr->postfix.ops.size() == 1 &&
+    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::MemberAccess) {
+    if (enumUnderlyingTypes_.count(baseName)) {
+        return enumUnderlyingTypes_[baseName];
+    }
+    return "i32";
+}
+
+
                 std::string currentType = "i32";
                 Expr* unwrappedBase = unwrapGroup(expr->postfix.base.get());
                 if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident &&
@@ -960,7 +994,10 @@ void emitEnum(EnumDef* enumDef) {
             if (name == "float") return "f32";
             if (name == "flong") return "f64";
             if (name == "bool") return "bool";
-
+            // 3. Di emitType(Type* type): sebelum `return name;` pada `type->base && !type->base->parts.empty() && type->modifiers.empty()`
+            if (enumUnderlyingTypes_.count(name)) {
+                return enumUnderlyingTypes_[name];
+            }
             return name;
         }
 
