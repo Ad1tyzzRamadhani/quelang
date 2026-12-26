@@ -29,9 +29,9 @@ std::unique_ptr<Type> ParseState::parseType() {
             );
             continue;
         }
-        if (match(TokenType::KW_ATOMIC)) {
+        if (match(TokenType::KW_MUTABLE)) {
             type->qualifiers.push_back(
-                TypeQualifier::Atomic
+                TypeQualifier::Mutable
             );
             continue;
         }
