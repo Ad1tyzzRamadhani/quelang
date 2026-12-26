@@ -1208,13 +1208,12 @@ std::string SemanticAnalyzer::typeString(const TypeView& type) const {
     for (auto q : type.qualifiers) {
         if (q == TypeQualifier::Const) out += "const ";
         else if (q == TypeQualifier::Volatile) out += "volatile ";
-        else if (q == TypeQualifier::Atomic) out += "atomic ";
+        else if (q == TypeQualifier::Mutable) out += "mutable ";
     }
     out += type.base;
     for (auto m : type.modifiers) {
         if (m == TypeModifier::Kind::Pointer) out += "*";
         else if (m == TypeModifier::Kind::Reference) out += "&";
-        else if (m == TypeModifier::Kind::Restrict) out += " restrict";
         else if (m == TypeModifier::Kind::FuncPtr) out += "(fnptr)";
     }
     return out;
