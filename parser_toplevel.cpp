@@ -966,29 +966,6 @@ std::unique_ptr<StructDef> ParseState::parseStructDef(Visibility visibility) {
             continue;
         }
 
-        /*
-         * default = field;
-         */
-        if (match(TokenType::KW_DEFAULT)) {
-
-            consume(
-                TokenType::EQ,
-                "expected '=' after default keyword"
-            );
-
-            if (!check(TokenType::IDENT))
-                error("expected default field identifier name");
-
-            st->default_field = advance().value;
-
-            consume(
-                TokenType::SEMICOLON,
-                "expected ';' after default field declaration"
-            );
-
-            continue;
-        }
-
         std::unique_ptr<Annotation> annotation;
 
         if (check(TokenType::AT)) {
