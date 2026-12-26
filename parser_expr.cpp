@@ -38,10 +38,6 @@ std::unique_ptr<Literal> ParseState::parseLiteral(const Token& tok) {
             lit->kind = Literal::Kind::True;
             lit->value = "true";
             break;
-        case TokenType::KW_NONE:
-            lit->kind = Literal::Kind::None;
-            lit->value = "none";
-            break;
         case TokenType::KW_FALSE:
             lit->kind = Literal::Kind::False;
             lit->value = "false";
@@ -196,7 +192,6 @@ std::unique_ptr<Expr> ParseState::parsePrimary() {
         tok.type == TokenType::CHAR_LITERAL ||
         tok.type == TokenType::KW_TRUE ||
         tok.type == TokenType::KW_FALSE ||
-        tok.type == TokenType::KW_NONE ||
         tok.type == TokenType::KW_NULL)
     {
         advance();
