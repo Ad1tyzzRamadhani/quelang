@@ -490,6 +490,7 @@ void emitEnum(EnumDef* enumDef) {
         // 1. Cek dari Identitas Variabel (Symbol / Parameter)
         if (expr->kind == Expr::Kind::Ident && expr->ident && !expr->ident->parts.empty()) {
             std::string name = expr->ident->parts.back();
+            if (unsizedArrayElementTypes_.count(name)) return "ptr";
             if (symbolElementTypes_.count(name)) return symbolElementTypes_[name];
             if (paramElementTypes_.count(name)) return paramElementTypes_[name];
             
