@@ -2554,16 +2554,7 @@ void emitGlobalVar(VarDecl* varDecl) {
         out_ << "    " << loadedPtr << " = load ptr " << currentReg << "\n";
         currentReg = loadedPtr;
     }
-}
-
-
-                if (currentType == "ptr" && !expr->postfix.ops.empty() &&
-                    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
-                    std::string loadedPtr = freshTemp();
-                    out_ << "    " << loadedPtr << " = load ptr " << currentReg << "\n";
-                    currentReg = loadedPtr;
                 }
-
                 for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
                     const auto& op = expr->postfix.ops[i];
                     bool hasNextOp = (i + 1 < expr->postfix.ops.size());
