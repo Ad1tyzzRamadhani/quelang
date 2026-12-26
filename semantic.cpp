@@ -1261,8 +1261,7 @@ SemanticAnalyzer::TypeView SemanticAnalyzer::resolveTypeView(
 
 bool SemanticAnalyzer::isNoCopyType(const TypeView& type) const {
     if (!type.valid) return false;
-    return std::find(type.modifiers.begin(), type.modifiers.end(), TypeModifier::Kind::Restrict)
-        != type.modifiers.end();
+    return false; //Place Holder
 }
 
 bool SemanticAnalyzer::canConvert(const TypeView& from, const TypeView& to) const {
