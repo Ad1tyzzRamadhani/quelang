@@ -299,8 +299,7 @@ struct Stmt : Node {
 
     struct {
         std::unique_ptr<Expr> expr;
-        bool is_array = false;
-        bool is_reference = false;
+        std::unique_ptr<Expr> array_size;
     } drop_stmt;
 
     struct {
