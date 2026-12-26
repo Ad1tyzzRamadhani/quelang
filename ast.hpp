@@ -38,10 +38,10 @@ struct Literal : Node {
 
 // Type System
 
-enum class TypeQualifier { Const, Volatile, Atomic, Mutable};
+enum class TypeQualifier { Const, Volatile, Mutable};
 
 struct TypeModifier {
-    enum class Kind { Pointer, Reference, Restrict , FuncPtr } kind;
+    enum class Kind { Pointer, Reference, FuncPtr } kind;
     std::vector<std::unique_ptr<Type>> func_params;
     std::unique_ptr<Type> func_return;
     std::unique_ptr<Type> throws_type;
