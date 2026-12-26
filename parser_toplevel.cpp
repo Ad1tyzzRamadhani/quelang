@@ -12,7 +12,7 @@ bool ParseState::isInterfaceMethodAhead() {
         while (
             check(TokenType::KW_CONST) ||
             check(TokenType::KW_VOLATILE) ||
-            check(TokenType::KW_ATOMIC)
+            check(TokenType::KW_MUTABLE)
         ) {
             advance();
         }
@@ -310,7 +310,7 @@ bool ParseState::isFunctionDeclarationAhead() {
         while (
             check(TokenType::KW_CONST) ||
             check(TokenType::KW_VOLATILE) ||
-            check(TokenType::KW_ATOMIC)
+            check(TokenType::KW_MUTABLE)
         ) {
             advance();
         }
@@ -410,7 +410,7 @@ bool ParseState::isForwardDeclAhead() {
         while (
             check(TokenType::KW_CONST) ||
             check(TokenType::KW_VOLATILE) ||
-            check(TokenType::KW_ATOMIC)
+            check(TokenType::KW_MUTABLE)
         ) {
             advance();
         }
