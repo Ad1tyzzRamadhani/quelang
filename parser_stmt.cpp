@@ -266,7 +266,10 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
         stmt->file = dropTok.file;
         stmt->line_start = dropTok.line;
         stmt->column_start = dropTok.column;
-
+        if (match(TokenType::LBRACKET) {
+            stmt->drop_stmt.array_size = parseExpr();
+            consume(TokenType::RBRACKET,"expected ']' after array size in drop statement");
+        }
         stmt->drop_stmt.expr = parseExpr();
         consume(TokenType::SEMICOLON,"expected ';' after drop statement");
 
