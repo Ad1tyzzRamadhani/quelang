@@ -5,17 +5,7 @@ std::unique_ptr<Type> ParseState::parseType() {
         type->line_start = peek().line;
         type->column_start = peek().column;
     }
-    while (match(TokenType::LBRACKET)) {
-        if (check(TokenType::NUMBER) || check(TokenType::HEXNUMBER)) {
-            type->array_dims.push_back(parseLiteral(advance()));
-            type->is_array = true;
-        } else {
-            // Unsized array [] (slice) dianggap sebagai pointer ke tipe dasar
-            type->unsized_array = true;
-            type->is_array = true;
-        }
-        consume(TokenType::RBRACKET, "expected ']' to close array dimension or slice definition");
-    }
+    
     while (true) {
         if (match(TokenType::KW_CONST)) {
             type->qualifiers.push_back(
@@ -36,6 +26,18 @@ std::unique_ptr<Type> ParseState::parseType() {
             continue;
         }
         break;
+    }
+
+    while (match(TokenType::LBRACKET)) {
+        if (check(TokenType::NUMBER) || check(TokenType::HEXNUMBER)) {
+            type->array_dims.push_back(parseLiteral(advance()));
+            type->is_array = true;
+        } else {
+            // Unsized array [] (slice) dianggap sebagai pointer ke tipe dasar
+            type->unsized_array = true;
+            type->is_array = true;
+        }
+        consume(TokenType::RBRACKET, "expected ']' to close array dimension or slice definition");
     }
     
     if (peek().type == TokenType::LPAREN) return parseFuncPtrType(type->qualifiers);
