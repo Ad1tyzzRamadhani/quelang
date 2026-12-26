@@ -24,6 +24,7 @@ public:
         referenceVars_.clear();
         enumConstants_.clear();
         enumUnderlyingTypes_.clear();
+        unsizedArrayElementTypes_.clear();
 
         if(!nostd) {
         functionReturnTypes_["__panic"] = "void";
@@ -90,6 +91,7 @@ private:
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> enumConstants_;
     std::unordered_map<std::string, std::string> enumUnderlyingTypes_;
+std::unordered_map<std::string, std::string> unsizedArrayElementTypes_;
 
     std::ostringstream out_;
     int tempCounter_ = 0;
@@ -157,6 +159,31 @@ std::string getArrayLiteralType(Expr* expr) {
         elemType = getExprType(expr->array_items[0].get());
     }
     return "[" + std::to_string(n) + "]" + elemType;
+}
+
+// Helper kecil untuk mengecek apakah Type adalah []T (unsized array)
+bool isUnsizedArrayType(Type* type) const {
+    return type && type->is_array && type->array_dims.empty();
+}
+
+std::string mapBaseToCruType(Type* type) {
+    if (!type || !type->base || type->base->parts.empty()) return "i32";
+    std::string name = type->base->parts.back();
+    if (name == "int") return "i32";
+    if (name == "char") return "i8";
+    if (name == "short") return "i16";
+    if (name == "long") return "i64";
+    if (name == "isize") return "isize";
+    if (name == "unchar") return "u8";
+    if (name == "unshort") return "u16";
+    if (name == "unint") return "u32";
+    if (name == "unlong") return "u64";
+    if (name == "usize") return "usize";
+    if (name == "float") return "f32";
+    if (name == "flong") return "f64";
+    if (name == "bool") return "bool";
+    if (enumUnderlyingTypes_.count(name)) return enumUnderlyingTypes_[name];
+    return name;
 }
 
 // Tambahkan helper kecil di bagian private:
@@ -420,6 +447,10 @@ void emitEnum(EnumDef* enumDef) {
             }
         }
         if (currentType == "ptr") {
+            if (!baseName.empty() && unsizedArrayElementTypes_.count(baseName)) {
+                return "ptr";
+            }
+
             if (!baseName.empty() && pointerStructTypes_.count(baseName)) {
                 return pointerStructTypes_[baseName];
             }
@@ -540,6 +571,9 @@ void emitEnum(EnumDef* enumDef) {
         }
 
         int ptrCount = 0;
+        if (isUnsizedArrayType(type)) {
+            return "ptr";
+        }
         for (const auto& mod : type->modifiers) {
             if (mod.kind == TypeModifier::Kind::Pointer || 
                 mod.kind == TypeModifier::Kind::Reference ||
@@ -548,7 +582,7 @@ void emitEnum(EnumDef* enumDef) {
             }
         }
 
-                if (ptrCount > 0) {
+        if (ptrCount > 0) {
             if (ptrCount > 1) return "ptr";
 
             if (type->base && !type->base->parts.empty()) {
@@ -1107,6 +1141,9 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
             std::string pType = emitType(p.type.get());
             std::string cruParamType = toCruParamType(pType);
             paramTypes_[p.name] = pType;
+            if (isUnsizedArrayType(p.type.get())) {
+                unsizedArrayElementTypes_[p.name] = mapBaseToCruType(p.type.get());
+            }
             std::string fpRet = extractFuncPtrReturnType(p.type.get());
             if (!fpRet.empty()) paramFuncReturnTypes_[p.name] = fpRet;
             std::string elemT = getElementType(p.type.get());
@@ -1315,7 +1352,9 @@ void emitGlobalVar(VarDecl* varDecl) {
                         scopes_.back()[item.name] = reg;
                         scopeTypes_.back()[item.name] = t;
                     }
-
+                    if (isUnsizedArrayType(stmt->var_decl.type.get())) {
+                        unsizedArrayElementTypes_[item.name] = mapBaseToCruType(stmt->var_decl.type.get());
+                    }
                     if (stmt->var_decl.type->is_array && !stmt->var_decl.type->array_dims.empty()) {
                         std::string sizeStr = stmt->var_decl.type->array_dims[0]->value;
                         int totalSize = std::stoi(sizeStr);
