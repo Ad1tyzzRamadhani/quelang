@@ -18,6 +18,12 @@ inline bool hassEnding(const std::string& fullString, const std::string& ending)
     return fullString.compare(fullString.length() - ending.length(), ending.length(), ending) == 0;
 }
 
+std::string normalizeDirSlash(std::string path) {
+    if (!path.empty() && path.back() != '/' && path.back() != '\\') {
+        path += '/';
+    }
+    return path;
+}
 
 std::string readFile(const fs::path& path) {
     std::ifstream file(path);
@@ -53,6 +59,23 @@ void writeFile(const fs::path& path, const std::string& content) {
 std::string loadLibPath(const fs::path& configPath = "config.crof") {
     static std::string cachedLibPath;
     static bool loaded = false;
+    static bool globalLoaded = false;
+    static bool cachedForGlobalEnv = false;
+    static std::string cachedGlobalPath;
+
+    if (is_use_global_env) {
+        if (globalLoaded && cachedForGlobalEnv) {
+            return cachedGlobalPath;
+        }
+        const char* envPath = std::getenv("Q_LIB_PATH");
+        if (envPath != nullptr && *envPath != '\0') {
+            cachedGlobalPath = normalizeDirSlash(envPath);
+            cachedForGlobalEnv = true;
+            globalLoaded = true;
+            return cachedGlobalPath;
+        }
+        throw std::runtime_error("Q_LIB_PATH environment variable is not set or empty while is_use_global_env is true.");
+    }
 
     if (loaded) return cachedLibPath;
     loaded = true;
