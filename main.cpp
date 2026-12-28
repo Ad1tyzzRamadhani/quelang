@@ -87,6 +87,7 @@ int runCommand(const std::string& cmd, bool comdbg, const std::string& stageName
 
 void printUsage(const char* progName) {
     std::cerr << "Usage:\n"
+              << "  " << progName << " version\n"
               << "  " << progName << " <file.q> [more.q ...] [-cru <output.cro>] [-c [output.o]] [-o <output_binary>] [-l <file.q|file.o>] [-warning] [--comdbg]\n"
               << "\n"
               << "Flags:\n"
@@ -95,7 +96,8 @@ void printUsage(const char* progName) {
               << "  -o <file>         Compile and link into an executable via ./cru\n"
               << "  -l <file.q|.o>    Add extra source (.q) or precompiled object (.o)\n"
               << "  -warning          Show semantic warnings\n"
-              << "  --comdbg          Show verbose compiler debug logs and keep temp IR files\n";
+              << "  --comdbg          Show verbose compiler debug logs and keep temp IR files\n"
+              << "  -globalib         Use global library path\n";
 }
 
 bool compileSingleQToCro(const std::string& qFile,
@@ -194,12 +196,17 @@ int main(int argc, char* argv[]) {
             if (arg == "-h" || arg == "--help") {
                 printUsage(argv[0]);
                 return 0;
+            } else if (arg == "version") {
+                std::cerr << " current compiler version : 0.4.0 Experimental\n";
+                return 0;
             } else if (arg == "-warning") {
                 show_warnings = true;
             } else if (arg == "-nostd") {
                 nostd = true;
             } else if (arg == "--comdbg") {
                 comdbg = true;
+            } else if (arg == "-globalib") {
+                is_use_global_env = true;
             } else if (arg == "-cru" || arg == "-cr") {
                 if (i + 1 >= argc) {
                     std::cerr << "[ERROR][CLI] Missing filename after '" << arg << "'.\n";
