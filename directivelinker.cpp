@@ -9,6 +9,7 @@
 
 namespace fs = std::filesystem;
 inline std::vector<std::string> discoveredObjectFiles;
+bool is_use_global_env = false;
 
 inline bool hassEnding(const std::string& fullString, const std::string& ending) {
     if (fullString.length() < ending.length()) {
