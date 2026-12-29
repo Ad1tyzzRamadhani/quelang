@@ -22,9 +22,6 @@ public:
         structDefinitions_.clear();
         pointerStructTypes_.clear();
         referenceVars_.clear();
-        enumConstants_.clear();
-        enumUnderlyingTypes_.clear();
-        unsizedArrayElementTypes_.clear();
 
         if(!nostd) {
         functionReturnTypes_["__panic"] = "void";
@@ -32,32 +29,16 @@ public:
         functionReturnTypes_["__qfree"] = "void";
         functionReturnTypes_["__qwipe"] = "void";
         functionReturnTypes_["__qalloc_array"] = "ptr";
-        functionReturnTypes_["__free_array"] = "void";
         
         out_ << "extern def void __panic(ptr)\n";
         out_ << "extern def ptr __qalloc(i32)\n";
         out_ << "extern def void __qfree(ptr)\n";
         out_ << "extern def void __qwipe(ptr,i32)\n";
         out_ << "extern def ptr __qalloc_array(i32, i32)\n";
-        out_ << "extern def void __free_array(ptr, i32)\n";
         //out_ << "extern def void __panic(ptr)\n";
         }
 
         for (const auto& node : program->decls) {
-            if (auto enumDef = dynamic_cast<EnumDef*>(node.get())) {
-                std::string eName = qualifyName(enumDef->name.get(), "AnonymousEnum");
-                std::string uType = "i32";
-                if (enumDef->underlying_type) {
-                    std::string mapped = emitType(enumDef->underlying_type.get());
-                    if (!mapped.empty() && mapped != "void") {
-                        uType = mapped;
-                    }
-                }
-                enumUnderlyingTypes_[eName] = uType;
-                if (enumDef->name && !enumDef->name->parts.empty()) {
-                    enumUnderlyingTypes_[enumDef->name->parts.back()] = uType;
-                }
-            }
             if (auto structDef = dynamic_cast<StructDef*>(node.get())) {
                 emitStruct(structDef);
             } else if (auto unionDef = dynamic_cast<UnionDef*>(node.get())) {
@@ -91,9 +72,6 @@ private:
     std::unordered_map<std::string, std::string> symbolElementTypes_;
     std::unordered_map<std::string, bool> referenceVars_;
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
-    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> enumConstants_;
-    std::unordered_map<std::string, std::string> enumUnderlyingTypes_;
-std::unordered_map<std::string, std::string> unsizedArrayElementTypes_;
 
     std::ostringstream out_;
     int tempCounter_ = 0;
@@ -102,7 +80,6 @@ std::unordered_map<std::string, std::string> unsizedArrayElementTypes_;
         std::string name;
         std::string type;
         std::string elementType;
-        std::string funcReturnType;
         int index;
     };
 
@@ -112,20 +89,6 @@ std::unordered_map<std::string, std::string> unsizedArrayElementTypes_;
     };
 
     std::unordered_map<std::string, StructInfo> structDefinitions_;
-    std::unordered_map<std::string, std::string> varFuncReturnTypes_;
-    std::unordered_map<std::string, std::string> paramFuncReturnTypes_;
-    std::unordered_map<std::string, std::string> globalFuncReturnTypes_;
-
-    std::string extractFuncPtrReturnType(Type* type) {
-        if (!type) return "";
-        for (const auto& mod : type->modifiers) {
-            if (mod.kind == TypeModifier::Kind::FuncPtr) {
-                if (!mod.func_return) return "void";
-                return emitType(mod.func_return.get());
-            }
-        }
-        return "";
-    }
 
     bool isReferenceType(Type* type) const {
         if (!type) return false;
@@ -152,81 +115,6 @@ std::unordered_map<std::string, std::string> unsizedArrayElementTypes_;
         return "i32";
     }
 
-    // Tambahkan di bagian private: helper tipe & emit array literal (termasuk multi-dimensi)
-std::string getArrayLiteralType(Expr* expr) {
-    if (!expr || expr->kind != Expr::Kind::ArrayLiteral) return "i32";
-    size_t n = expr->array_items.size();
-    std::string elemType = "i32";
-    if (n > 0 && expr->array_items[0]) {
-        elemType = getExprType(expr->array_items[0].get());
-    }
-    return "[" + std::to_string(n) + "]" + elemType;
-}
-
-// Helper kecil untuk mengecek apakah Type adalah []T (unsized array)
-bool isUnsizedArrayType(Type* type) const {
-    return type && type->is_array && type->array_dims.empty();
-}
-
-std::string mapBaseToCruType(Type* type) {
-    if (!type || !type->base || type->base->parts.empty()) return "i32";
-    std::string name = type->base->parts.back();
-    if (name == "int") return "i32";
-    if (name == "char") return "i8";
-    if (name == "short") return "i16";
-    if (name == "long") return "i64";
-    if (name == "isize") return "isize";
-    if (name == "unchar") return "u8";
-    if (name == "unshort") return "u16";
-    if (name == "unint") return "u32";
-    if (name == "unlong") return "u64";
-    if (name == "usize") return "usize";
-    if (name == "float") return "f32";
-    if (name == "flong") return "f64";
-    if (name == "bool") return "bool";
-    if (enumUnderlyingTypes_.count(name)) return enumUnderlyingTypes_[name];
-    return name;
-}
-
-// Tambahkan helper kecil di bagian private:
-bool isArrayTypeStr(const std::string& t) const {
-    return !t.empty() && t.rfind("[", 0) == 0;
-}
-
-std::string toCruParamType(const std::string& t) const {
-    return isArrayTypeStr(t) ? "ptr" : t;
-}
-
-void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const std::string& arrayType) {
-    if (!expr || expr->kind != Expr::Kind::ArrayLiteral) return;
-    size_t n = expr->array_items.size();
-
-    std::string elemType = "i32";
-    if (arrayType.rfind("[", 0) == 0) {
-        size_t closeBracket = arrayType.find(']');
-        if (closeBracket != std::string::npos) {
-            elemType = arrayType.substr(closeBracket + 1);
-        }
-    } else if (n > 0 && expr->array_items[0]) {
-        elemType = getExprType(expr->array_items[0].get());
-    }
-
-    for (size_t i = 0; i < n; ++i) {
-        Expr* itemExpr = expr->array_items[i].get();
-        std::string elemAddrRes = freshTemp();
-        out_ << "    " << elemAddrRes << " = elem addr " << elemType << " " << arrayAddrReg << ", " << i << "\n";
-
-        if (itemExpr && itemExpr->kind == Expr::Kind::ArrayLiteral && elemType.rfind("[", 0) == 0) {
-            // Sub-array multi-dimensi: isi langsung ke alamat sub-array
-            emitArrayLiteralElements(itemExpr, elemAddrRes, elemType);
-        } else {
-            std::string valRes = emitExpr(itemExpr);
-            out_ << "    store " << elemType << " " << valRes << ", " << elemAddrRes << "\n";
-        }
-    }
-}
-
-
     std::string loadReferenceTargetAddr(const std::string& name) {
         std::string varReg, varType;
         if (lookupVar(name, varReg, varType)) {
@@ -241,22 +129,6 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
         if (!argExpr) return "0";
         Expr* unwrapped = unwrapGroup(argExpr);
 
-        std::string argType = getExprType(unwrapped);
-        if (isArrayTypeStr(argType)) {
-            if (unwrapped->kind == Expr::Kind::Ident && unwrapped->ident && !unwrapped->ident->parts.empty()) {
-                std::string varName = unwrapped->ident->parts.back();
-                std::string varReg, varType;
-                if (lookupVar(varName, varReg, varType)) {
-                    return varReg;
-                }
-                if (globalTypes_.count(varName)) {
-                    std::string addrRes = freshTemp();
-                    out_ << "    " << addrRes << " = global addr @" << varName << "\n";
-                    return addrRes;
-                }
-            }
-            return emitExpr(argExpr);
-        }
         if (expectsRef) {
             if (unwrapped->kind == Expr::Kind::Unary && unwrapped->unary.op == UnaryOp::Ref) {
                 return emitExpr(unwrapped);
@@ -295,24 +167,6 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
         return "%t" + std::to_string(tempCounter_++);
     }
 
-    std::string resolveNextStructType(const FieldInfo& f, const std::string& fallbackType) const {
-        if (!f.elementType.empty() && structDefinitions_.count(f.elementType)) {
-            return f.elementType;
-        }
-        std::string fromElem = resolveStructTypeName(f.elementType);
-        if (!fromElem.empty()) return fromElem;
-
-        std::string fromType = resolveStructTypeName(f.type);
-        if (!fromType.empty()) return fromType;
-
-        return fallbackType;
-    }
-
-    bool isPointerToStructField(const FieldInfo& f) const {
-        return f.type == "ptr" && !f.elementType.empty() && structDefinitions_.count(f.elementType);
-    }
-
-
     std::string qualifyName(QualifiedName* qname, const std::string& fallback = "anonymous") {
         if (!qname || qname->parts.empty()) {
             return fallback;
@@ -326,23 +180,20 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
     }
 
     bool lookupVar(const std::string& name, std::string& outReg, std::string& outType) {
-        for (size_t idx = scopes_.size(); idx > 0; --idx) {
-            size_t i = idx - 1;
-            auto it = scopes_[i].find(name);
-            if (it != scopes_[i].end()) {
-                outReg = it->second;
-                auto tit = scopeTypes_[i].find(name);
-                if (tit != scopeTypes_[i].end()) {
-                    outType = tit->second;
-                } else if (symbolTypes_.count(name)) {
-                    outType = symbolTypes_[name];
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+            if (it->find(name) != it->end()) {
+                outReg = (*it)[name];
+                for (auto tit = scopeTypes_.rbegin(); tit != scopeTypes_.rend(); ++tit) {
+                    if (tit->find(name) != tit->end()) {
+                        outType = (*tit)[name];
+                        break;
+                    }
                 }
                 return true;
             }
         }
         return false;
     }
-
 
     bool endsWithReturn(Stmt* stmt) {
         if (!stmt) return false;
@@ -380,41 +231,18 @@ void emitArrayLiteralElements(Expr* expr, const std::string& arrayAddrReg, const
         }
     }
 
-void emitEnum(EnumDef* enumDef) {
-    std::string name = qualifyName(enumDef->name.get(), "AnonymousEnum");
-    std::string eType = "i32";
-    if (enumUnderlyingTypes_.count(name)) {
-        eType = enumUnderlyingTypes_[name];
-    } else if (enumDef->underlying_type) {
-        eType = emitType(enumDef->underlying_type.get());
-    }
-    int currentValue = 0;
-    for (const auto& item : enumDef->items) {
-        std::string valStr;
-        if (item.value) {
-            if (item.value->kind == Expr::Kind::Literal && item.value->literal) {
+    void emitEnum(EnumDef* enumDef) {
+        std::string name = qualifyName(enumDef->name.get(), "AnonymousEnum");
+        int currentValue = 0;
+        for (const auto& item : enumDef->items) {
+            if (item.value && item.value->kind == Expr::Kind::Literal && item.value->literal) {
                 currentValue = std::stoi(item.value->literal->value);
-                valStr = std::to_string(currentValue);
-            } else if (item.value->kind == Expr::Kind::Unary &&
-                       item.value->unary.op == UnaryOp::Neg &&
-                       item.value->unary.expr &&
-                       item.value->unary.expr->kind == Expr::Kind::Literal) {
-                currentValue = -std::stoi(item.value->unary.expr->literal->value);
-                valStr = std::to_string(currentValue);
-            } else {
-                valStr = emitExpr(item.value.get());
             }
-        } else {
-            valStr = std::to_string(currentValue);
+            out_ << "constant " << name << "_" << item.name << ": i32 = " << currentValue << "\n";
+            currentValue++;
         }
-        std::string constName = name + "_" + item.name;
-        out_ << "constant " << constName << ": i32 = " << valStr << "\n";
-        enumConstants_[name][item.name] = valStr;
-        currentValue++;
+        out_ << "\n";
     }
-    out_ << "\n";
-}
-
 
     void recordPointerStructType(const std::string& name, Type* type) {
     if (!type || !type->base || type->base->parts.empty()) return;
@@ -449,10 +277,6 @@ void emitEnum(EnumDef* enumDef) {
             }
         }
         if (currentType == "ptr") {
-            if (!baseName.empty() && unsizedArrayElementTypes_.count(baseName)) {
-                return "ptr";
-            }
-
             if (!baseName.empty() && pointerStructTypes_.count(baseName)) {
                 return pointerStructTypes_[baseName];
             }
@@ -492,7 +316,6 @@ void emitEnum(EnumDef* enumDef) {
         // 1. Cek dari Identitas Variabel (Symbol / Parameter)
         if (expr->kind == Expr::Kind::Ident && expr->ident && !expr->ident->parts.empty()) {
             std::string name = expr->ident->parts.back();
-            if (unsizedArrayElementTypes_.count(name)) return "ptr";
             if (symbolElementTypes_.count(name)) return symbolElementTypes_[name];
             if (paramElementTypes_.count(name)) return paramElementTypes_[name];
             
@@ -574,9 +397,6 @@ void emitEnum(EnumDef* enumDef) {
         }
 
         int ptrCount = 0;
-        if (isUnsizedArrayType(type)) {
-            return "ptr";
-        }
         for (const auto& mod : type->modifiers) {
             if (mod.kind == TypeModifier::Kind::Pointer || 
                 mod.kind == TypeModifier::Kind::Reference ||
@@ -585,7 +405,7 @@ void emitEnum(EnumDef* enumDef) {
             }
         }
 
-        if (ptrCount > 0) {
+                if (ptrCount > 0) {
             if (ptrCount > 1) return "ptr";
 
             if (type->base && !type->base->parts.empty()) {
@@ -625,13 +445,13 @@ void emitEnum(EnumDef* enumDef) {
     }
 
     std::string resolveStructTypeForArrow(const std::string& baseName, const std::string& curType) const {
-        if (structDefinitions_.count(curType)) {
-            return curType;
-        }
-        if (!baseName.empty() && pointerStructTypes_.count(baseName)) {
-            return pointerStructTypes_.at(baseName);
-        }
+    if (structDefinitions_.count(curType)) {
         return curType;
+    }
+    if (!baseName.empty() && pointerStructTypes_.count(baseName)) {
+        return pointerStructTypes_.at(baseName);
+    }
+    return curType;
     }
 
     std::string emitFieldAddr(Expr* expr, std::string& outFieldType) {
@@ -708,15 +528,11 @@ void emitEnum(EnumDef* enumDef) {
 
                 int fieldIndex = 0;
                 std::string fieldType = "i32";
-                std::string fieldElemType = "";
-                bool isPtrToStruct = false;
                 if (structDefinitions_.count(structType)) {
                     for (const auto& f : structDefinitions_[structType].fields) {
                         if (f.name == op.name) {
                             fieldIndex = f.index;
                             fieldType = f.type;
-                            fieldElemType = f.elementType;
-                            isPtrToStruct = isPointerToStructField(f);
                             break;
                         }
                     }
@@ -731,12 +547,7 @@ void emitEnum(EnumDef* enumDef) {
                     return fieldAddr;
                 }
 
-                if (isPtrToStruct) {
-                    std::string loadedPtr = freshTemp();
-                    out_ << "    " << loadedPtr << " = load ptr " << fieldAddr << "\n";
-                    curReg = loadedPtr;
-                    curType = fieldElemType;
-                } else if (!resolveStructTypeName(fieldType).empty() || fieldType.rfind("[", 0) == 0) {
+                if (!resolveStructTypeName(fieldType).empty() || fieldType.rfind("[", 0) == 0) {
                     curReg = fieldAddr;
                     curType = fieldType;
                 } else {
@@ -787,8 +598,6 @@ void emitEnum(EnumDef* enumDef) {
                     return getExprType(expr->group.expr.get());
                 }
                 return "i32";
-            case Expr::Kind::ArrayLiteral:
-                return getArrayLiteralType(expr);
             case Expr::Kind::Intrinsic:
                 if (expr->intrinsic.type) {
                     return emitType(expr->intrinsic.type.get());
@@ -801,17 +610,6 @@ void emitEnum(EnumDef* enumDef) {
                         baseName = expr->postfix.base->ident->parts.back();
                     }
                 }
-
-                // 4. Di getExprType(Expr* expr): pada case Expr::Kind::Postfix:
-if (!baseName.empty() && enumConstants_.count(baseName) &&
-    expr->postfix.ops.size() == 1 &&
-    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::MemberAccess) {
-    if (enumUnderlyingTypes_.count(baseName)) {
-        return enumUnderlyingTypes_[baseName];
-    }
-    return "i32";
-}
-
 
                 std::string currentType = "i32";
                 Expr* unwrappedBase = unwrapGroup(expr->postfix.base.get());
@@ -846,23 +644,16 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
                                op.kind == Expr::PostfixOp::Kind::Arrow || 
                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
                         std::string fieldType = "i32";
-                        std::string nextFuncRet = "";
                         if (structDefinitions_.find(currentType) != structDefinitions_.end()) {
                             const auto& sInfo = structDefinitions_[currentType];
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
                                     fieldType = f.type;
-                                    nextFuncRet = f.funcReturnType;
                                     break;
                                 }
                             }
                         }
                         currentType = fieldType;
-                        if (!nextFuncRet.empty() && (i + 1 < expr->postfix.ops.size()) &&
-                            expr->postfix.ops[i + 1].kind == Expr::PostfixOp::Kind::Call) {
-                            // Jika ekspresi ini adalah pemanggilan field funcptr, return type-nya ada di nextFuncRet
-                            return nextFuncRet;
-                        }
                     }
                 }
                 return currentType;
@@ -975,41 +766,35 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
             }
         }
 
-            if (type->is_array) {
-        if (type->array_dims.empty()) {
-            return "ptr";
-        }
-
-        std::string elemType = "i32";
-        if (has_pointer) {
-            elemType = "ptr";
-        } else if (type->base && !type->base->parts.empty()) {
-            std::string name = type->base->parts.back();
-            if (name == "int") elemType = "i32";
-            else if (name == "char") elemType = "i8";
-            else if (name == "short") elemType = "i16";
-            else if (name == "long") elemType = "i64";
-            else if (name == "unchar") elemType = "u8";
-            else if (name == "unshort") elemType = "u16";
-            else if (name == "unint") elemType = "u32";
-            else if (name == "unlong") elemType = "u64";
-            else if (name == "isize") elemType = "isize";
-            else if (name == "usize") elemType = "usize";
-            else if (name == "float") elemType = "f32";
-            else if (name == "flong") elemType = "f64";
-            else if (name == "bool") elemType = "bool";
-            else elemType = name;
-        }
-
-        std::string result = elemType;
-        for (auto it = type->array_dims.rbegin(); it != type->array_dims.rend(); ++it) {
-            if (*it) {
-                result = "[" + (*it)->value + "]" + result;
+        if (type->is_array) {
+            if (type->array_dims.empty()) {
+                return "ptr";
             }
-        }
-        return result;
-    }
 
+            std::string sizeStr = type->array_dims[0]->value;
+            std::string elemType = "i32";
+
+            if (has_pointer) {
+                elemType = "ptr";
+            } else if (type->base && !type->base->parts.empty()) {
+                std::string name = type->base->parts.back();
+                if (name == "int") elemType = "i32";
+                else if (name == "char") elemType = "i8";
+                else if (name == "short") elemType = "i16";
+                else if (name == "long") elemType = "i64";
+                else if (name == "unchar") elemType = "u8";
+                else if (name == "unshort") elemType = "u16";
+                else if (name == "unint") elemType = "u32";
+                else if (name == "unlong") elemType = "u64";
+                else if (name == "isize") elemType = "isize";
+                else if (name == "usize") elemType = "usize";
+                else if (name == "float") elemType = "f32";
+                else if (name == "flong") elemType = "f64";
+                else if (name == "bool") elemType = "bool";
+                else elemType = name;
+            }
+            return "[" + sizeStr + "]" + elemType;
+        }
 
         if (has_pointer) {
             return "ptr";
@@ -1031,37 +816,12 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
             if (name == "float") return "f32";
             if (name == "flong") return "f64";
             if (name == "bool") return "bool";
-            // 3. Di emitType(Type* type): sebelum `return name;` pada `type->base && !type->base->parts.empty() && type->modifiers.empty()`
-            if (enumUnderlyingTypes_.count(name)) {
-                return enumUnderlyingTypes_[name];
-            }
+
             return name;
         }
 
         return "ptr";
     }
-
-    std::string emitNullTerminatedStringLiteral(const std::string& rawStr) {
-    size_t len = rawStr.size();
-    std::string bufReg = freshTemp();
-    std::string arrType = "[" + std::to_string(len + 1) + "]i8";
-
-    out_ << "    " << bufReg << " = alloca " << arrType << "\n";
-
-    for (size_t i = 0; i < len; ++i) {
-        std::string elemAddr = freshTemp();
-        std::string chEscaped = escapeString(std::string(1, rawStr[i]));
-        out_ << "    " << elemAddr << " = elem addr i8 " << bufReg << ", " << i << "\n";
-        out_ << "    store i8 '" << chEscaped << "', " << elemAddr << "\n";
-    }
-
-    std::string termAddr = freshTemp();
-    out_ << "    " << termAddr << " = elem addr i8 " << bufReg << ", " << len << "\n";
-    out_ << "    store i8 0, " << termAddr << "\n";
-
-    return bufReg;
-}
-
 
     void emitExtern(ForwardDecl* decl) {
         std::string name = decl->name ? decl->name->parts.back() : "unknown";
@@ -1164,20 +924,14 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
         for (size_t i = 0; i < func->params.size(); ++i) {
             const auto& p = func->params[i];
             std::string pType = emitType(p.type.get());
-            std::string cruParamType = toCruParamType(pType);
             paramTypes_[p.name] = pType;
-            if (isUnsizedArrayType(p.type.get())) {
-                unsizedArrayElementTypes_[p.name] = mapBaseToCruType(p.type.get());
-            }
-            std::string fpRet = extractFuncPtrReturnType(p.type.get());
-            if (!fpRet.empty()) paramFuncReturnTypes_[p.name] = fpRet;
             std::string elemT = getElementType(p.type.get());
             paramElementTypes_[p.name] = elemT;
             referenceVars_[p.name] = isReferenceType(p.type.get());
             scopes_.back()[p.name] = "%" + p.name;
             scopeTypes_.back()[p.name] = pType;
             recordPointerStructType(p.name, p.type.get());
-            out_ << cruParamType  << " " + p.name;
+            out_ << pType  << " " + p.name;
             if (i + 1 < func->params.size()) out_ << ", ";
         }
         out_ << ")\n";
@@ -1193,12 +947,7 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
                 if (kind == TypeQualifier::Const) is_const = true;
             }
 
-            std::string pType = emitType(p.type.get());
-            if (isArrayTypeStr(pType)) {
-                // Parameter array di-pass sebagai ptr; pertahankan pointer langsung di scope
-                scopes_.back()[p.name] = "%" + p.name;
-                scopeTypes_.back()[p.name] = pType;
-            } else if (!is_const) {
+            if (!is_const) {
                 std::string pType = emitType(p.type.get());
                 std::string stackReg = freshTemp();
                 out_ << "    " << stackReg << " = alloca " << pType << "\n";
@@ -1241,10 +990,9 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
             if (auto var = dynamic_cast<VarDecl*>(member.get())) {
                 std::string fieldType = emitType(var->type.get());
                 std::string fieldElemType = getElementType(var->type.get());
-                std::string fieldFuncRet = extractFuncPtrReturnType(var->type.get());
                 for (const auto& item : var->items) {
                     out_ << "    " << item.name << ": " << fieldType << "\n";
-                    info.fields.push_back({item.name, fieldType, fieldElemType, fieldFuncRet, index++});
+                    info.fields.push_back({item.name, fieldType, fieldElemType, index++});
                 }
             }
         }
@@ -1316,8 +1064,6 @@ void emitGlobalVar(VarDecl* varDecl) {
 
         std::string t = emitType(varDecl->type.get());
         globalTypes_[item.name] = t;
-        std::string fpRet = extractFuncPtrReturnType(varDecl->type.get());
-        if (!fpRet.empty()) globalFuncReturnTypes_[item.name] = fpRet;
 
         std::string initStr = "";
         std::string litStr;
@@ -1364,8 +1110,6 @@ void emitGlobalVar(VarDecl* varDecl) {
                 for (const auto& item : stmt->var_decl.items) {
                     std::string t = emitType(stmt->var_decl.type.get());
                     symbolTypes_[item.name] = t;
-                    std::string fpRet = extractFuncPtrReturnType(stmt->var_decl.type.get());
-                    if (!fpRet.empty()) varFuncReturnTypes_[item.name] = fpRet;
                     std::string elemT = getElementType(stmt->var_decl.type.get());
                     symbolElementTypes_[item.name] = elemT;
                     bool isRef = isReferenceType(stmt->var_decl.type.get());
@@ -1377,19 +1121,15 @@ void emitGlobalVar(VarDecl* varDecl) {
                         scopes_.back()[item.name] = reg;
                         scopeTypes_.back()[item.name] = t;
                     }
-                    if (isUnsizedArrayType(stmt->var_decl.type.get())) {
-                        unsizedArrayElementTypes_[item.name] = mapBaseToCruType(stmt->var_decl.type.get());
-                    }
+
                     if (stmt->var_decl.type->is_array && !stmt->var_decl.type->array_dims.empty()) {
                         std::string sizeStr = stmt->var_decl.type->array_dims[0]->value;
                         int totalSize = std::stoi(sizeStr);
                         out_ << "    " << reg << " = alloca " << t << "\n";
 
-                        if (item.init && item.init->kind == Expr::Kind::ArrayLiteral) {
-                            emitArrayLiteralElements(item.init.get(), reg, t);
-                        } else if (item.init && item.init->kind == Expr::Kind::Literal &&
+                        if (item.init && item.init->kind == Expr::Kind::Literal &&
                             item.init->literal->kind == Literal::Kind::String) {
-                            std::string strVal = emitNullTerminatedStringLiteral(item.init->literal->value);
+                            std::string strVal = item.init->literal->value;
                             std::string elemType = "i32";
                             if (stmt->var_decl.type->base && !stmt->var_decl.type->base->parts.empty()) {
                                 std::string bName = stmt->var_decl.type->base->parts.back();
@@ -1729,57 +1469,55 @@ void emitGlobalVar(VarDecl* varDecl) {
 
 
             case Stmt::Kind::SwitchCase: {
-    std::string switchExprVal = emitExpr(stmt->switch_stmt.expr.get());
-    std::string switchType = getExprType(stmt->switch_stmt.expr.get());
-    std::string switchEndLabel = freshTemp(true) + "_switch_end";
-    loopEndLabels_.push_back(switchEndLabel);
+                std::string switchExprVal = emitExpr(stmt->switch_stmt.expr.get());
+                std::string switchEndLabel = freshTemp(true) + "_switch_end";
+                loopEndLabels_.push_back(switchEndLabel);
 
-    for (size_t i = 0; i < stmt->switch_stmt.cases.size(); ++i) {
-        const auto& c = stmt->switch_stmt.cases[i];
-        std::string caseBodyLabel = freshTemp(true) + "_case_" + std::to_string(i);
-        std::string nextCheckLabel = (i + 1 < stmt->switch_stmt.cases.size())
-                                     ? freshTemp(true) + "_case_check_" + std::to_string(i + 1)
-                                     : switchEndLabel;
+                for (size_t i = 0; i < stmt->switch_stmt.cases.size(); ++i) {
+                    const auto& c = stmt->switch_stmt.cases[i];
+                    std::string caseBodyLabel = freshTemp(true) + "_case_" + std::to_string(i);
+                    std::string nextCheckLabel = (i + 1 < stmt->switch_stmt.cases.size()) 
+                                                 ? freshTemp(true) + "_case_check_" + std::to_string(i + 1) 
+                                                 : switchEndLabel;
 
-        if (c.is_default) {
-            out_ << "    jmp " << caseBodyLabel << "\n";
-        } else {
-            for (size_t v = 0; v < c.values.size(); ++v) {
-                // Evaluasi sebagai Expr penuh (mendukung Literal, Enum, Ident, Binary, dsb.)
-                std::string valStr = emitExpr(c.values[v].get());
+                    if (c.is_default) {
+                        out_ << "    jmp " << caseBodyLabel << "\n";
+                    } else {
+                        for (size_t v = 0; v < c.values.size(); ++v) {
+                            std::string valStr = "0";
+                            if (c.values[v]->kind == Expr::Kind::Literal && c.values[v]->literal) {
+                                valStr = c.values[v]->literal->value;
+                            }
+                            
+                            std::string cmpRes = freshTemp();
+                            out_ << "    " << cmpRes << " = eq i32 " << switchExprVal << ", " << valStr << "\n";
+                            
+                            std::string evalNext = (v + 1 < c.values.size()) ? freshTemp(true) + "_val_next" : nextCheckLabel;
+                            out_ << "    br_if " << cmpRes << ", " << caseBodyLabel << ", " << evalNext << "\n";
+                            
+                            if (v + 1 < c.values.size()) {
+                                out_ << evalNext << ":\n";
+                            }
+                        }
+                    }
 
-                std::string cmpRes = freshTemp();
-                out_ << "    " << cmpRes << " = eq " << switchType << " "
-                     << switchExprVal << ", " << valStr << "\n";
+                    out_ << caseBodyLabel << ":\n";
+                    if (c.body) {
+                        emitStmt(c.body.get());
+                    }
+                    if (!endsWithReturn(c.body.get())) {
+                        out_ << "    jmp " << switchEndLabel << "\n";
+                    }
 
-                std::string evalNext = (v + 1 < c.values.size())
-                                       ? freshTemp(true) + "_val_next"
-                                       : nextCheckLabel;
-                out_ << "    br_if " << cmpRes << ", " << caseBodyLabel << ", " << evalNext << "\n";
-
-                if (v + 1 < c.values.size()) {
-                    out_ << evalNext << ":\n";
+                    if (i + 1 < stmt->switch_stmt.cases.size()) {
+                        out_ << nextCheckLabel << ":\n";
+                    }
                 }
+
+                out_ << switchEndLabel << ":\n";
+                loopEndLabels_.pop_back();
+                break;
             }
-        }
-
-        out_ << caseBodyLabel << ":\n";
-        if (c.body) {
-            emitStmt(c.body.get());
-        }
-        if (!endsWithReturn(c.body.get())) {
-            out_ << "    jmp " << switchEndLabel << "\n";
-        }
-
-        if (i + 1 < stmt->switch_stmt.cases.size()) {
-            out_ << nextCheckLabel << ":\n";
-        }
-    }
-
-    out_ << switchEndLabel << ":\n";
-    loopEndLabels_.pop_back();
-    break;
-}
 
             case Stmt::Kind::Break:
                 if (!loopEndLabels_.empty()) {
@@ -1844,8 +1582,6 @@ void emitGlobalVar(VarDecl* varDecl) {
                 out_ << "    jmp " << condLabel << "\n";
 
                 out_ << endLabel << ":\n";
-                loopCondLabels_.pop_back();
-                loopEndLabels_.pop_back();
                 break;
             }
             case Stmt::Kind::Label:
@@ -1871,7 +1607,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                     if (expr->literal->kind == Literal::Kind::Char) {
                         return "'" + expr->literal->value + "'";
                     } else if (expr->literal->kind == Literal::Kind::String) {
-                        return emitNullTerminatedStringLiteral(expr->literal->value);
+                        return "\"" + escapeString(expr->literal->value) + "\"";
                     } else if (expr->literal->kind == Literal::Kind::True) {
                         return "true";
                     } else if (expr->literal->kind == Literal::Kind::False) {
@@ -2000,13 +1736,25 @@ void emitGlobalVar(VarDecl* varDecl) {
             }
 
             case Expr::Kind::ArrayLiteral: {
-            std::string arrType = getArrayLiteralType(expr);
-            std::string allocRes = freshTemp();
-            out_ << "    " << allocRes << " = alloca " << arrType << "\n";
-            emitArrayLiteralElements(expr, allocRes, arrType);
-            return allocRes;
-        }
+                std::string allocRes = freshTemp();
+                size_t size = expr->array_items.size();
+                
+                std::string elemType = "i32";
+                if (!expr->array_items.empty() && expr->array_items[0]) {
+                    elemType = getExprType(expr->array_items[0].get());
+                }
 
+                out_ << "    " << allocRes << " = alloca [" << size << "]" << elemType << "\n";
+                
+                for (size_t i = 0; i < size; ++i) {
+                    std::string valRes = emitExpr(expr->array_items[i].get());
+                    std::string elemAddrRes = freshTemp();
+                    
+                    out_ << "    " << elemAddrRes << " = elem addr " << elemType << " " << allocRes << ", " << i << "\n";
+                    out_ << "    store " << elemType << " " << valRes << ", " << elemAddrRes << "\n";
+                }
+                return allocRes;
+            }
 
             case Expr::Kind::Group:
                 if (expr->group.expr) {
@@ -2511,19 +2259,8 @@ void emitGlobalVar(VarDecl* varDecl) {
                     baseName = unwrappedBase->ident->parts.back();
                 }
 
-                if (!baseName.empty() && enumConstants_.count(baseName) &&
-    expr->postfix.ops.size() == 1 &&
-    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::MemberAccess) {
-    std::string itemName = expr->postfix.ops[0].name;
-    if (enumConstants_[baseName].count(itemName)) {
-        return enumConstants_[baseName][itemName];
-    }
-}
-
-
                 std::string currentReg = "%" + baseName;
                 std::string currentType = "i32";
-                std::string pendingFuncRetType = "";
                 std::string varReg, varType;
                 if (!baseName.empty() && isReferenceVar(baseName)) {
                     std::string targetAddr = loadReferenceTargetAddr(baseName);
@@ -2561,24 +2298,13 @@ void emitGlobalVar(VarDecl* varDecl) {
                     currentType = getExprType(unwrappedBase);
                 }
 
-                if (!baseName.empty()) {
-                    if (varFuncReturnTypes_.count(baseName)) pendingFuncRetType = varFuncReturnTypes_[baseName];
-                    else if (paramFuncReturnTypes_.count(baseName)) pendingFuncRetType = paramFuncReturnTypes_[baseName];
-                    else if (globalFuncReturnTypes_.count(baseName)) pendingFuncRetType = globalFuncReturnTypes_[baseName];
+                if (currentType == "ptr" && !expr->postfix.ops.empty() &&
+                    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
+                    std::string loadedPtr = freshTemp();
+                    out_ << "    " << loadedPtr << " = load ptr " << currentReg << "\n";
+                    currentReg = loadedPtr;
                 }
 
-                if (currentType == "ptr" && !isArrayTypeStr(currentType) &&
-    !expr->postfix.ops.empty() &&
-    expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
-    bool isLocalOrParamPtr =
-        (paramTypes_.count(baseName) && paramTypes_[baseName] == "ptr") ||
-        (symbolTypes_.count(baseName) && symbolTypes_[baseName] == "ptr");
-    if (isLocalOrParamPtr) {
-        std::string loadedPtr = freshTemp();
-        out_ << "    " << loadedPtr << " = load ptr " << currentReg << "\n";
-        currentReg = loadedPtr;
-    }
-                }
                 for (size_t i = 0; i < expr->postfix.ops.size(); ++i) {
                     const auto& op = expr->postfix.ops[i];
                     bool hasNextOp = (i + 1 < expr->postfix.ops.size());
@@ -2601,10 +2327,7 @@ void emitGlobalVar(VarDecl* varDecl) {
     std::string retType = "i32";
     if (isDirectCall) {
         retType = functionReturnTypes_[baseName];
-    } else if (!pendingFuncRetType.empty()) {
-        retType = pendingFuncRetType;
     }
-    pendingFuncRetType.clear();
 
     std::string callRes = freshTemp();
     if (isDirectCall) {
@@ -2630,39 +2353,27 @@ void emitGlobalVar(VarDecl* varDecl) {
     currentReg = callRes;
     currentType = retType;
                     } else if (op.kind == Expr::PostfixOp::Kind::Index) {
-    std::string indexVal = emitExpr(op.index.get());
-    std::string elemType = getIndexElemType(baseName, currentType);
-    std::string elemAddrRes = freshTemp();
-    out_ << "    " << elemAddrRes << " = elem addr " << elemType << " " << currentReg << ", " << indexVal << "\n";
+                        std::string indexVal = emitExpr(op.index.get());
+                        std::string elemType = getIndexElemType(baseName, currentType);
+                        std::string elemAddrRes = freshTemp();
+                        out_ << "    " << elemAddrRes << " = elem addr " << elemType << " " << currentReg << ", " << indexVal << "\n";
 
-    bool nextIsFieldOrCall = nextOp && (
-        nextOp->kind == Expr::PostfixOp::Kind::MemberAccess ||
-        nextOp->kind == Expr::PostfixOp::Kind::Arrow ||
-        nextOp->kind == Expr::PostfixOp::Kind::SafeArrow ||
-        nextOp->kind == Expr::PostfixOp::Kind::Call
-    );
+                        bool nextIsField = nextOp && (
+                            nextOp->kind == Expr::PostfixOp::Kind::MemberAccess ||
+                            nextOp->kind == Expr::PostfixOp::Kind::Arrow ||
+                            nextOp->kind == Expr::PostfixOp::Kind::SafeArrow
+                        );
 
-    if (nextIsFieldOrCall && structDefinitions_.count(elemType)) {
-        // elemAddrRes sudah bertipe ptr ke struct elemType
-        currentReg = elemAddrRes;
-        currentType = "ptr";
-        if (pendingFuncRetType.empty()) {
-            // Simpan nama struct target untuk akses field/method berikutnya bila diperlukan
-            currentType = elemType;
-        }
-    } else if (elemType.rfind("[", 0) == 0) {
-        // Array multi-dimensi: pertahankan alamat sub-array
-        currentReg = elemAddrRes;
-        currentType = elemType;
-    } else {
-        std::string loadRes = freshTemp();
-        out_ << "    " << loadRes << " = load " << elemType << " " << elemAddrRes << "\n";
-        currentReg = loadRes;
-        currentType = elemType;
-    }
-}
-
- else if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                        if (nextIsField && structDefinitions_.count(elemType)) {
+                            currentReg = elemAddrRes;
+                            currentType = elemType;
+                        } else {
+                            std::string loadRes = freshTemp();
+                            out_ << "    " << loadRes << " = load " << elemType << " " << elemAddrRes << "\n";
+                            currentReg = loadRes;
+                            currentType = elemType;
+                        }
+                    } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
                                op.kind == Expr::PostfixOp::Kind::Arrow ||
                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
                         std::string structType = resolveStructTypeName(currentType);
@@ -2678,21 +2389,18 @@ void emitGlobalVar(VarDecl* varDecl) {
                         currentType = structType;
 
                         bool nextIsCall = nextOp && nextOp->kind == Expr::PostfixOp::Kind::Call;
-                     
+                        if (nextIsCall) {
+                            continue;
+                        }
+
                         int fieldIndex = 0;
                         std::string fieldType = "i32";
-                        std::string fieldElemType = "";
-                        std::string fieldFuncRet = "";
-                        bool isPtrToStruct = false;
                         if (structDefinitions_.count(structType)) {
                             const auto& sInfo = structDefinitions_[structType];
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
                                     fieldIndex = f.index;
                                     fieldType = f.type;
-                                    fieldElemType = f.elementType;
-                                    fieldFuncRet = f.funcReturnType;
-                                    isPtrToStruct = isPointerToStructField(f);
                                     break;
                                 }
                             }
@@ -2701,37 +2409,9 @@ void emitGlobalVar(VarDecl* varDecl) {
                         std::string fieldAddrRes = freshTemp();
                         out_ << "    " << fieldAddrRes << " = field addr " << structType << ", " << currentReg << ", " << fieldIndex << "\n";
 
-                        if (!fieldFuncRet.empty() && nextIsCall) {
-                            pendingFuncRetType = fieldFuncRet;
-                        }
-
-                        if (nextIsCall) {
-                             std::string fnPtrVal = freshTemp();
-                             out_ << "    " << fnPtrVal << " = load " << fieldType << " " << fieldAddrRes << "\n";
-                             currentReg = fnPtrVal;                        
-                             currentType = fieldType;
-                             continue;
-                         }
-
-
-                        if (!hasNextOp) {
-                            if (fieldType.rfind("[", 0) == 0) {
-                                currentReg = fieldAddrRes;
-                                currentType = fieldType;
-                            } else {
-                                std::string loadRes = freshTemp();
-                                out_ << "    " << loadRes << " = load " << fieldType << " " << fieldAddrRes << "\n";
-                                currentReg = loadRes;
-                                currentType = fieldType;
-                            }
-                        } else if (isPtrToStruct) {
-                            std::string loadedPtr = freshTemp();
-                            out_ << "    " << loadedPtr << " = load ptr " << fieldAddrRes << "\n";
-                            currentReg = loadedPtr;
-                            currentType = fieldElemType;
-                        } else if (!resolveStructTypeName(fieldType).empty() || fieldType.rfind("[", 0) == 0) {
+                        if (fieldType.rfind("[", 0) == 0) {
                             currentReg = fieldAddrRes;
-                            currentType = resolveStructTypeName(fieldType).empty() ? fieldType : resolveStructTypeName(fieldType);
+                            currentType = fieldType;
                         } else {
                             std::string loadRes = freshTemp();
                             out_ << "    " << loadRes << " = load " << fieldType << " " << fieldAddrRes << "\n";
