@@ -1041,6 +1041,28 @@ if (!baseName.empty() && enumConstants_.count(baseName) &&
         return "ptr";
     }
 
+    std::string emitNullTerminatedStringLiteral(const std::string& rawStr) {
+    size_t len = rawStr.size();
+    std::string bufReg = freshTemp();
+    std::string arrType = "[" + std::to_string(len + 1) + "]i8";
+
+    out_ << "    " << bufReg << " = alloca " << arrType << "\n";
+
+    for (size_t i = 0; i < len; ++i) {
+        std::string elemAddr = freshTemp();
+        std::string chEscaped = escapeString(std::string(1, rawStr[i]));
+        out_ << "    " << elemAddr << " = elem addr i8 " << bufReg << ", " << i << "\n";
+        out_ << "    store i8 '" << chEscaped << "', " << elemAddr << "\n";
+    }
+
+    std::string termAddr = freshTemp();
+    out_ << "    " << termAddr << " = elem addr i8 " << bufReg << ", " << len << "\n";
+    out_ << "    store i8 0, " << termAddr << "\n";
+
+    return bufReg;
+}
+
+
     void emitExtern(ForwardDecl* decl) {
         std::string name = decl->name ? decl->name->parts.back() : "unknown";
         std::string retType = emitType(decl->return_types.get());
@@ -1367,7 +1389,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                             emitArrayLiteralElements(item.init.get(), reg, t);
                         } else if (item.init && item.init->kind == Expr::Kind::Literal &&
                             item.init->literal->kind == Literal::Kind::String) {
-                            std::string strVal = item.init->literal->value;
+                            std::string strVal = emitNullTerminatedStringLiteral(item.init->literal->value);
                             std::string elemType = "i32";
                             if (stmt->var_decl.type->base && !stmt->var_decl.type->base->parts.empty()) {
                                 std::string bName = stmt->var_decl.type->base->parts.back();
@@ -1849,7 +1871,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                     if (expr->literal->kind == Literal::Kind::Char) {
                         return "'" + expr->literal->value + "'";
                     } else if (expr->literal->kind == Literal::Kind::String) {
-                        return "\"" + escapeString(expr->literal->value) + "\"";
+                        return emitNullTerminatedStringLiteral(expr->literal->value);
                     } else if (expr->literal->kind == Literal::Kind::True) {
                         return "true";
                     } else if (expr->literal->kind == Literal::Kind::False) {
