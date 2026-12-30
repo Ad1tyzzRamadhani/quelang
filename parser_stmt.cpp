@@ -49,6 +49,17 @@ std::unique_ptr<Stmt> ParseState::parseStmt() {
         return stmt;
     }
 
+    if (match(TokenType::KW_YIELD)) {
+        const Token& yieldTok = tokens[pos - 1];
+        auto stmt = std::make_unique<Stmt>();
+        stmt->kind = Stmt::Kind::Yield;
+        stmt->file = yieldTok.file;
+        stmt->line_start = yieldTok.line;
+        stmt->column_start = yieldTok.column;
+        consume(TokenType::SEMICOLON, "expected ';' after yield statement");
+        return stmt;
+    }
+
     // -------------------------
     // FOR IN / WHERE LOOP
     // -------------------------
