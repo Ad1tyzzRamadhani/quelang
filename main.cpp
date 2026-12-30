@@ -17,6 +17,7 @@
 #include "semantic_symbol.cpp"
 #include "semantic.hpp"
 #include "semantic.cpp"
+#include "lowering/corolowering.cpp"
 #include "lowering/lowering_engine.hpp"
 #include "lowering/lowering_context.cpp"
 #include "lowering/phase1_name_and_type.cpp"
@@ -148,6 +149,7 @@ bool compileSingleQToCro(const std::string& qFile,
     if (comdbg) {
         std::cerr << "[DEBUG][LOWERING] Lowering AST for: " << qFile << "\n";
     }
+    coro_lower::run(ast.get());
     lowerAST(ast.get());
 
     if (comdbg) {
