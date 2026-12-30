@@ -624,6 +624,7 @@ std::unique_ptr<Expr> ParseState::parseUnary() {
         match(TokenType::TILDE) ||
         match(TokenType::KW_MOVE) ||
         match(TokenType::KW_TRY) ||
+        march(TokenType::KW_RESUME) ||
         match(TokenType::KW_NOT) ||
         match(TokenType::BANG))
     {
@@ -636,6 +637,16 @@ std::unique_ptr<Expr> ParseState::parseUnary() {
             expr->line_start = tokens[pos - 1].line;
             expr->column_start = tokens[pos - 1].column;
             expr->try_expr.expr = parseUnary();
+            return expr;
+        }
+
+        if (opTok == TokenType::KW_RESUME) {
+            auto expr = std::make_unique<Expr>();
+            expr->kind = Expr::Kind::Resume;
+            expr->file = tokens[pos - 1].file;
+            expr->line_start = tokens[pos - 1].line;
+            expr->column_start = tokens[pos - 1].column;
+            expr->resume_expr.expr = parseUnary();
             return expr;
         }
         
