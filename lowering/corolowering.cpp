@@ -6,14 +6,25 @@
 #include <unordered_set>
 #include <vector>
 
-// Asumsikan header AST kamu sudah di-#include sebelum file ini:
-// #include "ast.hpp"
+// Pastikan `ast.hpp` di-#include sebelum file ini (misal di main.cpp atau via -include ast.hpp)
+// #include "../ast.hpp"
 
 namespace coro_lower {
 
 struct YieldSite {
-    int state_id;
-    Stmt* yield_stmt;
+    int state_id = 0;
+    Stmt* yield_stmt = nullptr;
+};
+
+struct ParamSlot {
+    std::string name;
+    const Type* type = nullptr; // tidak meng-copy Type*
+};
+
+struct LocalSlot {
+    std::string name;
+    const Type* type = nullptr;
+    bool is_array = false;
 };
 
 struct CoroInfo {
@@ -21,10 +32,10 @@ struct CoroInfo {
     std::string frame_type_name;   // T (misal: counter__CoroFrame)
     std::string init_fn_name;      // counter__init
     std::string resume_fn_name;    // counter__resume -> bool
-    std::vector<Function::Param> params;
-    std::vector<VarDecl::Item> locals;
+    std::vector<ParamSlot> params;
+    std::vector<LocalSlot> locals;
     std::vector<YieldSite> yields;
-    Type* ret_type = nullptr;
+    const Type* ret_type = nullptr;
 };
 
 class CoroLowerer {
@@ -37,9 +48,10 @@ public:
             if (auto* fn = dynamic_cast<Function*>(decl.get())) {
                 if (fn->is_coroutine) {
                     CoroInfo info = analyze_coroutine(fn);
-                    coros_[info.orig_name] = info;
-                    generate_frame_struct(program, info);
-                    generate_init_and_resume_stubs(program, info, fn);
+                    std::string key = info.orig_name;
+                    coros_[key] = std::move(info);
+                    generate_frame_struct(program, coros_[key]);
+                    generate_init_and_resume_stubs(program, coros_[key], fn);
                 }
             } else if (auto* ns = dynamic_cast<NamespaceDecl*>(decl.get())) {
                 run_in_items(ns->items);
@@ -60,7 +72,8 @@ private:
             if (auto* fn = dynamic_cast<Function*>(item.get())) {
                 if (fn->is_coroutine) {
                     CoroInfo info = analyze_coroutine(fn);
-                    coros_[info.orig_name] = info;
+                    std::string key = info.orig_name;
+                    coros_[key] = std::move(info);
                 }
             }
         }
@@ -79,14 +92,88 @@ private:
         return out;
     }
 
+    static std::unique_ptr<Type> make_int_type() {
+        auto t = std::make_unique<Type>();
+        t->base = std::make_unique<QualifiedName>();
+        t->base->parts = {"int"};
+        return t;
+    }
+
+    static std::unique_ptr<Type> make_bool_type() {
+        auto t = std::make_unique<Type>();
+        t->base = std::make_unique<QualifiedName>();
+        t->base->parts = {"bool"};
+        return t;
+    }
+
+    static std::unique_ptr<Literal> clone_literal(const Literal* lit) {
+        if (!lit) return nullptr;
+        auto out = std::make_unique<Literal>();
+        out->kind = lit->kind;
+        out->value = lit->value;
+        out->line_start = lit->line_start;
+        out->column_start = lit->column_start;
+        out->line_end = lit->line_end;
+        out->column_end = lit->column_end;
+        out->file = lit->file;
+        return out;
+    }
+
+    static TypeModifier clone_modifier(const TypeModifier& mod) {
+        TypeModifier out;
+        out.kind = mod.kind;
+        for (const auto& fp : mod.func_params) {
+            out.func_params.push_back(clone_type(fp.get()));
+        }
+        if (mod.func_return) {
+            out.func_return = clone_type(mod.func_return.get());
+        }
+        if (mod.throws_type) {
+            out.throws_type = clone_type(mod.throws_type.get());
+        }
+        return out;
+    }
+
+    static std::unique_ptr<Type> clone_type(const Type* t) {
+        if (!t) return nullptr;
+        auto out = std::make_unique<Type>();
+        out->is_array = t->is_array;
+        out->unsized_array = t->unsized_array;
+        out->qualifiers = t->qualifiers;
+        out->line_start = t->line_start;
+        out->column_start = t->column_start;
+        out->line_end = t->line_end;
+        out->column_end = t->column_end;
+        out->file = t->file;
+
+        if (t->base) {
+            out->base = std::make_unique<QualifiedName>();
+            out->base->parts = t->base->parts;
+            out->base->is_absolute = t->base->is_absolute;
+        }
+        for (const auto& m : t->modifiers) {
+            out->modifiers.push_back(clone_modifier(m));
+        }
+        if (t->bit_width) {
+            out->bit_width = clone_literal(t->bit_width.get());
+        }
+        for (const auto& dim : t->array_dims) {
+            out->array_dims.push_back(clone_literal(dim.get()));
+        }
+        return out;
+    }
+
     CoroInfo analyze_coroutine(Function* fn) {
         CoroInfo info;
         info.orig_name = qname_to_flat(fn->name.get());
         info.frame_type_name = info.orig_name + "__CoroFrame";
         info.init_fn_name = info.orig_name + "__init";
         info.resume_fn_name = info.orig_name + "__resume";
-        info.params = fn->params;
         info.ret_type = fn->return_types.get();
+
+        for (const auto& p : fn->params) {
+            info.params.push_back(ParamSlot{p.name, p.type.get()});
+        }
 
         int next_state = 1; // 0 = awal, 1..N = titik yield;, -1 = selesai
         collect_locals_and_yields(fn->body.get(), info, next_state);
@@ -98,8 +185,9 @@ private:
 
         switch (stmt->kind) {
             case Stmt::Kind::VarDecl: {
+                const Type* decl_t = stmt->var_decl.type.get();
                 for (const auto& item : stmt->var_decl.items) {
-                    info.locals.push_back(item);
+                    info.locals.push_back(LocalSlot{item.name, decl_t, item.is_array});
                 }
                 break;
             }
@@ -122,7 +210,6 @@ private:
                 break;
             }
             case Stmt::Kind::While: {
-                // yield di dalam while mendapat state_id unik sendiri
                 collect_locals_and_yields(stmt->while_stmt.body.get(), info, next_state);
                 break;
             }
@@ -132,11 +219,11 @@ private:
                 break;
             }
             case Stmt::Kind::ForIn: {
-                // Loop variable juga disimpan ke frame agar hidup lintas yield di dalam loop
-                VarDecl::Item loop_var;
-                loop_var.name = stmt->for_in_stmt.var_name;
-                loop_var.is_array = false;
-                info.locals.push_back(std::move(loop_var));
+                info.locals.push_back(LocalSlot{
+                    stmt->for_in_stmt.var_name,
+                    stmt->for_in_stmt.var_type.get(),
+                    false
+                });
                 collect_locals_and_yields(stmt->for_in_stmt.body.get(), info, next_state);
                 break;
             }
@@ -162,10 +249,7 @@ private:
 
         // Field wajib: int __state; (0 = init, 1..N = yield point, -1 = done)
         auto state_field = std::make_unique<VarDecl>();
-        auto int_type = std::make_unique<Type>();
-        int_type->base = std::make_unique<QualifiedName>();
-        int_type->base->parts = {"int"};
-        state_field->type = std::move(int_type);
+        state_field->type = make_int_type();
         VarDecl::Item st_item;
         st_item.name = "__state";
         state_field->items.push_back(std::move(st_item));
@@ -174,9 +258,7 @@ private:
         // Simpan parameter fungsi ke frame
         for (const auto& p : info.params) {
             auto p_decl = std::make_unique<VarDecl>();
-            if (p.type) {
-                p_decl->type = clone_type(p.type.get());
-            }
+            p_decl->type = p.type ? clone_type(p.type) : make_int_type();
             VarDecl::Item p_item;
             p_item.name = p.name;
             p_decl->items.push_back(std::move(p_item));
@@ -186,10 +268,7 @@ private:
         // Simpan variabel lokal ke frame
         for (const auto& loc : info.locals) {
             auto l_decl = std::make_unique<VarDecl>();
-            auto loc_t = std::make_unique<Type>();
-            loc_t->base = std::make_unique<QualifiedName>();
-            loc_t->base->parts = {"int"}; // fallback tipe; sesuaikan dengan hasil type-check
-            l_decl->type = std::move(loc_t);
+            l_decl->type = loc.type ? clone_type(loc.type) : make_int_type();
             VarDecl::Item l_item;
             l_item.name = loc.name;
             l_item.is_array = loc.is_array;
@@ -212,13 +291,13 @@ private:
         ret_ptr->base->parts = {info.frame_type_name};
         TypeModifier ptr_mod;
         ptr_mod.kind = TypeModifier::Kind::Pointer;
-        ret_ptr->modifiers.push_back(ptr_mod);
+        ret_ptr->modifiers.push_back(std::move(ptr_mod));
         init_fn->return_types = std::move(ret_ptr);
 
         for (const auto& p : info.params) {
             Function::Param cp;
             cp.name = p.name;
-            if (p.type) cp.type = clone_type(p.type.get());
+            cp.type = p.type ? clone_type(p.type) : make_int_type();
             init_fn->params.push_back(std::move(cp));
         }
         init_fn->body = std::make_unique<Stmt>();
@@ -230,18 +309,16 @@ private:
         resume_fn->name = std::make_unique<QualifiedName>();
         resume_fn->name->parts = {info.resume_fn_name};
         resume_fn->is_coroutine = false;
-
-        auto bool_ret = std::make_unique<Type>();
-        bool_ret->base = std::make_unique<QualifiedName>();
-        bool_ret->base->parts = {"bool"};
-        resume_fn->return_types = std::move(bool_ret);
+        resume_fn->return_types = make_bool_type();
 
         Function::Param self_param;
         self_param.name = "__coro";
         auto self_t = std::make_unique<Type>();
         self_t->base = std::make_unique<QualifiedName>();
         self_t->base->parts = {info.frame_type_name};
-        self_t->modifiers.push_back(TypeModifier{TypeModifier::Kind::Pointer, {}, nullptr, nullptr});
+        TypeModifier self_ptr;
+        self_ptr.kind = TypeModifier::Kind::Pointer;
+        self_t->modifiers.push_back(std::move(self_ptr));
         self_param.type = std::move(self_t);
         resume_fn->params.push_back(std::move(self_param));
 
@@ -252,31 +329,20 @@ private:
         (void)orig_fn;
     }
 
-    static std::unique_ptr<Type> clone_type(const Type* t) {
-        if (!t) return nullptr;
-        auto out = std::make_unique<Type>();
-        out->is_array = t->is_array;
-        out->unsized_array = t->unsized_array;
-        out->qualifiers = t->qualifiers;
-        out->modifiers = t->modifiers;
-        if (t->base) {
-            out->base = std::make_unique<QualifiedName>();
-            out->base->parts = t->base->parts;
-            out->base->is_absolute = t->base->is_absolute;
-        }
-        return out;
-    }
-
     void rewrite_node(Node* node) {
         if (!node) return;
 
         if (auto* expr = dynamic_cast<Expr*>(node)) {
             if (expr->kind == Expr::Kind::Resume && expr->resume_expr.expr) {
-                // `resume c` -> panggil `<coro>__resume(c)` yang mengembalikan bool
                 rewrite_node(expr->resume_expr.expr.get());
                 std::string call_name = infer_resume_callee(expr->resume_expr.expr.get());
+
                 auto call_expr = std::make_unique<Expr>();
                 call_expr->kind = Expr::Kind::Postfix;
+                call_expr->file = expr->file;
+                call_expr->line_start = expr->line_start;
+                call_expr->column_start = expr->column_start;
+
                 call_expr->postfix.base = std::make_unique<Expr>();
                 call_expr->postfix.base->kind = Expr::Kind::Ident;
                 call_expr->postfix.base->ident = std::make_unique<QualifiedName>();
@@ -297,13 +363,11 @@ private:
                 auto it = coros_.find(fn_name);
                 if (it != coros_.end() && !expr->postfix.ops.empty() &&
                     expr->postfix.ops.front().kind == Expr::PostfixOp::Kind::Call) {
-                    // `T* f = func(args...)` -> `T* f = func__init(args...)`
                     expr->postfix.base->ident->parts = {it->second.init_fn_name};
                 }
             }
         }
 
-        // Rekursi ke child Stmt/Expr umum
         if (auto* st = dynamic_cast<Stmt*>(node)) {
             switch (st->kind) {
                 case Stmt::Kind::Block:
@@ -341,8 +405,6 @@ private:
     }
 
     std::string infer_resume_callee(const Expr* target) const {
-        // Jika tipe statis sudah diketahui dari type-checker, gunakan `<type>__resume`.
-        // Fallback default jika hanya ada satu coroutine:
         if (coros_.size() == 1) {
             return coros_.begin()->second.resume_fn_name;
         }
@@ -355,6 +417,5 @@ void run(FileProgram* program) {
     coro_lower::CoroLowerer lowerer;
     lowerer.run(program);
 }
-
 
 } // namespace coro_lower
