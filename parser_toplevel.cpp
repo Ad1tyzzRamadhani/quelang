@@ -582,7 +582,7 @@ std::unique_ptr<Function> ParseState::parseFunction(Visibility visibility,std::u
         fn->is_const = true;
     }
 
-    if (match(TokenType::KW_YIELD)) {
+    if (match(TokenType::KW_CO)) {
         fn->is_coroutine = true;
     }
 
