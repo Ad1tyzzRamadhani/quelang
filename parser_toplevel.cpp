@@ -582,6 +582,10 @@ std::unique_ptr<Function> ParseState::parseFunction(Visibility visibility,std::u
         fn->is_const = true;
     }
 
+    if (match(TokenType::KW_YIELD)) {
+        fn->is_coroutine = true;
+    }
+
     if (match(TokenType::KW_THROW)) {
         fn->throws_type = parseType();
         fn->is_throws = true;
