@@ -271,8 +271,16 @@ private:
         return out;
     }
 
-    static std::unique_ptr<Expr> clone_expr(const Expr* e) {
+    static std::unique_ptr<Expr> clone_expr(const Expr* e, const std::unordered_set<std::string>& frame_vars) {
         if (!e) return nullptr;
+
+        if (e->kind == Expr::Kind::Ident && e->ident && !e->ident->is_absolute && !e->ident->parts.empty()) {
+            const std::string& name = e->ident->parts.back();
+            if (name != "__coro" && frame_vars.count(name)) {
+                return make_arrow_field("__coro", name);
+            }
+        }
+
         auto out = std::make_unique<Expr>();
         out->kind = e->kind;
         out->line_start = e->line_start;
@@ -293,43 +301,43 @@ private:
                 }
                 break;
             case Expr::Kind::Group:
-                out->group.expr = clone_expr(e->group.expr.get());
+                out->group.expr = clone_expr(e->group.expr.get(), frame_vars);
                 break;
             case Expr::Kind::Unary:
                 out->unary.op = e->unary.op;
-                out->unary.expr = clone_expr(e->unary.expr.get());
+                out->unary.expr = clone_expr(e->unary.expr.get(), frame_vars);
                 break;
             case Expr::Kind::Resume:
-                out->resume_expr.expr = clone_expr(e->resume_expr.expr.get());
+                out->resume_expr.expr = clone_expr(e->resume_expr.expr.get(), frame_vars);
                 break;
             case Expr::Kind::Binary:
                 out->binary.op = e->binary.op;
-                out->binary.lhs = clone_expr(e->binary.lhs.get());
-                out->binary.rhs = clone_expr(e->binary.rhs.get());
+                out->binary.lhs = clone_expr(e->binary.lhs.get(), frame_vars);
+                out->binary.rhs = clone_expr(e->binary.rhs.get(), frame_vars);
                 break;
             case Expr::Kind::Assign:
                 out->assign.op = e->assign.op;
-                out->assign.lhs = clone_expr(e->assign.lhs.get());
-                out->assign.rhs = clone_expr(e->assign.rhs.get());
+                out->assign.lhs = clone_expr(e->assign.lhs.get(), frame_vars);
+                out->assign.rhs = clone_expr(e->assign.rhs.get(), frame_vars);
                 break;
             case Expr::Kind::Ternary:
-                out->ternary.cond = clone_expr(e->ternary.cond.get());
-                out->ternary.then_expr = clone_expr(e->ternary.then_expr.get());
-                out->ternary.else_expr = clone_expr(e->ternary.else_expr.get());
+                out->ternary.cond = clone_expr(e->ternary.cond.get(), frame_vars);
+                out->ternary.then_expr = clone_expr(e->ternary.then_expr.get(), frame_vars);
+                out->ternary.else_expr = clone_expr(e->ternary.else_expr.get(), frame_vars);
                 break;
             case Expr::Kind::Cast:
-                out->cast.base = clone_expr(e->cast.base.get());
+                out->cast.base = clone_expr(e->cast.base.get(), frame_vars);
                 out->cast.target = clone_type(e->cast.target.get());
                 break;
             case Expr::Kind::Postfix:
-                out->postfix.base = clone_expr(e->postfix.base.get());
+                out->postfix.base = clone_expr(e->postfix.base.get(), frame_vars);
                 for (const auto& op : e->postfix.ops) {
                     Expr::PostfixOp cop;
                     cop.kind = op.kind;
                     cop.name = op.name;
-                    cop.index = clone_expr(op.index.get());
+                    cop.index = clone_expr(op.index.get(), frame_vars);
                     for (const auto& a : op.args) {
-                        cop.args.push_back(clone_expr(a.get()));
+                        cop.args.push_back(clone_expr(a.get(), frame_vars));
                     }
                     out->postfix.ops.push_back(std::move(cop));
                 }
@@ -338,7 +346,7 @@ private:
                 out->intrinsic.name = e->intrinsic.name;
                 out->intrinsic.type = clone_type(e->intrinsic.type.get());
                 for (const auto& a : e->intrinsic.args) {
-                    out->intrinsic.args.push_back(clone_expr(a.get()));
+                    out->intrinsic.args.push_back(clone_expr(a.get(), frame_vars));
                 }
                 break;
             default:
@@ -382,39 +390,56 @@ private:
                 break;
             }
             case Stmt::Kind::VarDecl: {
-                out->var_decl.visibility = st->var_decl.visibility;
-                out->var_decl.type = clone_type(st->var_decl.type.get());
-                out->var_decl.is_atomic = st->var_decl.is_atomic;
-                out->var_decl.is_static = st->var_decl.is_static;
-                out->var_decl.is_extern = st->var_decl.is_extern;
-                out->var_decl.is_none = st->var_decl.is_none;
+                auto lowered_blk = std::make_unique<Stmt>();
+                lowered_blk->kind = Stmt::Kind::Block;
+
                 for (const auto& item : st->var_decl.items) {
+                    if (frame_vars.count(item.name)) {
+                        if (item.init) {
+                            lowered_blk->block.stmts.push_back(
+                                make_field_assign_stmt("__coro", item.name, clone_expr(item.init.get(), frame_vars))
+                            );
+                        }
+                        continue;
+                    }
+
+                    auto single_decl = std::make_unique<Stmt>();
+                    single_decl->kind = Stmt::Kind::VarDecl;
+                    single_decl->var_decl.visibility = st->var_decl.visibility;
+                    single_decl->var_decl.type = clone_type(st->var_decl.type.get());
+                    single_decl->var_decl.is_atomic = st->var_decl.is_atomic;
+                    single_decl->var_decl.is_static = st->var_decl.is_static;
+                    single_decl->var_decl.is_extern = st->var_decl.is_extern;
+                    single_decl->var_decl.is_none = st->var_decl.is_none;
+
                     VarDecl::Item citem;
                     citem.name = item.name;
-                    citem.init = clone_expr(item.init.get());
+                    citem.init = clone_expr(item.init.get(), frame_vars);
                     citem.bit_width = clone_literal(item.bit_width.get());
                     citem.is_array = item.is_array;
                     for (const auto& a : item.args) {
-                        citem.args.push_back(clone_expr(a.get()));
+                        citem.args.push_back(clone_expr(a.get(), frame_vars));
                     }
-                    out->var_decl.items.push_back(std::move(citem));
+                    single_decl->var_decl.items.push_back(std::move(citem));
+                    lowered_blk->block.stmts.push_back(std::move(single_decl));
                 }
-                break;
+
+                return lowered_blk;
             }
             case Stmt::Kind::ExprStmt: {
-                out->expr_stmt = clone_expr(st->expr_stmt.get());
+                out->expr_stmt = clone_expr(st->expr_stmt.get(), frame_vars);
                 break;
             }
             case Stmt::Kind::Return: {
-                out->return_values = clone_expr(st->return_values.get());
+                out->return_values = clone_expr(st->return_values.get(), frame_vars);
                 break;
             }
             case Stmt::Kind::If: {
-                out->if_stmt.cond = clone_expr(st->if_stmt.cond.get());
+                out->if_stmt.cond = clone_expr(st->if_stmt.cond.get(), frame_vars);
                 out->if_stmt.then_block = clone_and_lower_stmt(st->if_stmt.then_block.get(), frame_vars, next_yield_id);
                 for (const auto& el : st->if_stmt.elifs) {
                     Stmt::IfStmt::Elif cel;
-                    cel.cond = clone_expr(el.cond.get());
+                    cel.cond = clone_expr(el.cond.get(), frame_vars);
                     cel.block = clone_and_lower_stmt(el.block.get(), frame_vars, next_yield_id);
                     out->if_stmt.elifs.push_back(std::move(cel));
                 }
@@ -422,13 +447,13 @@ private:
                 break;
             }
             case Stmt::Kind::While: {
-                out->while_stmt.cond = clone_expr(st->while_stmt.cond.get());
+                out->while_stmt.cond = clone_expr(st->while_stmt.cond.get(), frame_vars);
                 out->while_stmt.body = clone_and_lower_stmt(st->while_stmt.body.get(), frame_vars, next_yield_id);
                 break;
             }
             case Stmt::Kind::DoStmt: {
                 out->do_stmt.body = clone_and_lower_stmt(st->do_stmt.body.get(), frame_vars, next_yield_id);
-                out->do_stmt.cond = clone_expr(st->do_stmt.cond.get());
+                out->do_stmt.cond = clone_expr(st->do_stmt.cond.get(), frame_vars);
                 out->do_stmt.iscatch = st->do_stmt.iscatch;
                 out->do_stmt.catch_body = clone_and_lower_stmt(st->do_stmt.catch_body.get(), frame_vars, next_yield_id);
                 break;
@@ -436,18 +461,18 @@ private:
             case Stmt::Kind::ForIn: {
                 out->for_in_stmt.var_name = st->for_in_stmt.var_name;
                 out->for_in_stmt.var_type = clone_type(st->for_in_stmt.var_type.get());
-                out->for_in_stmt.iterable = clone_expr(st->for_in_stmt.iterable.get());
-                out->for_in_stmt.where_cond = clone_expr(st->for_in_stmt.where_cond.get());
+                out->for_in_stmt.iterable = clone_expr(st->for_in_stmt.iterable.get(), frame_vars);
+                out->for_in_stmt.where_cond = clone_expr(st->for_in_stmt.where_cond.get(), frame_vars);
                 out->for_in_stmt.body = clone_and_lower_stmt(st->for_in_stmt.body.get(), frame_vars, next_yield_id);
                 break;
             }
             case Stmt::Kind::SwitchCase: {
-                out->switch_stmt.expr = clone_expr(st->switch_stmt.expr.get());
+                out->switch_stmt.expr = clone_expr(st->switch_stmt.expr.get(), frame_vars);
                 for (const auto& c : st->switch_stmt.cases) {
                     Stmt::SwitchStmt::Case cc;
                     cc.is_default = c.is_default;
                     for (const auto& v : c.values) {
-                        cc.values.push_back(clone_expr(v.get()));
+                        cc.values.push_back(clone_expr(v.get(), frame_vars));
                     }
                     cc.body = clone_and_lower_stmt(c.body.get(), frame_vars, next_yield_id);
                     out->switch_stmt.cases.push_back(std::move(cc));
