@@ -21,7 +21,7 @@ enum class TokenType {
     KW_WHILE, KW_DO, KW_MUTABLE,
     KW_RETURN, KW_BREAK, KW_CONTINUE,
     KW_STRUCT, KW_ENUM, KW_NAMESPACE, KW_WRAP, 
-    KW_AS, KW_DROP, KW_UNION, KW_LAMBDA,
+    KW_AS, KW_DROP, KW_UNION, KW_LAMBDA, KW_CO, 
     KW_TRUE, KW_FALSE, KW_NULL, KW_THIS, 
     KW_PUBLIC, KW_STATIC, KW_CONST, KW_VOLATILE, KW_EXTERN,
     KW_AND, KW_OR, KW_XOR, KW_UNSAFE, KW_YIELD, KW_RESUME, 
@@ -400,7 +400,7 @@ const std::unordered_map<std::string,TokenType> Lexer::keyword_map={
     {"default",TokenType::KW_DEFAULT},{"yield",TokenType::KW_YIELD},{"resume",TokenType::KW_RESUME}, 
     {"not", TokenType::KW_NOT},{"switch",TokenType::KW_SWITCH},{"case",TokenType::KW_CASE},
     {"jumpto",TokenType::KW_JUMPTO},{"unsafe",TokenType::KW_UNSAFE},{"interface",TokenType::KW_INTERFACE}, 
-    {"new",TokenType::KW_NEW},{"try",TokenType::KW_TRY},{"lambda",TokenType::KW_LAMBDA}, 
+    {"new",TokenType::KW_NEW},{"try",TokenType::KW_TRY},{"lambda",TokenType::KW_LAMBDA},{"co",TokenType::KW_CO}, 
     {"construct",TokenType::KW_CONSTRUCT},{"throw",TokenType::KW_THROW},{"catch",TokenType::KW_CATCH}
 };
 
