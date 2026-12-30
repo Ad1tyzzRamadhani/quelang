@@ -414,7 +414,7 @@ private:
 };
 
 void run(FileProgram* program) {
-    coro_lower::CoroLowerer lowerer;
+    CoroLowerer lowerer;
     lowerer.run(program);
 }
 
