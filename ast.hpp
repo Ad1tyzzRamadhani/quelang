@@ -96,7 +96,8 @@ struct Expr : Node {
         StructInit,
         ArrayLiteral, 
         Intrinsic, 
-        Lambda
+        Lambda, 
+        Resume, 
     } kind;
 
     // BasicExpr
@@ -136,6 +137,10 @@ struct Expr : Node {
     struct {
         std::unique_ptr<Expr> expr;
     } try_expr;
+
+    struct {
+        std::unique_ptr<Expr> expr;
+    } resume_expr;
     // BinaryOp
     struct {
         BinaryOp op;
@@ -233,7 +238,7 @@ struct Stmt : Node {
         VarDecl, If, While, DoStmt,
         Return, Break, Continue, SwitchCase,
         ExprStmt, Block, ThrowStmt,
-        Label, Jump, Unsafe,
+        Label, Jump, Unsafe, Yield, 
         Drop, Wipe, ArrayStream, ForIn
     } kind;
 
