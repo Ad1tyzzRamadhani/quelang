@@ -624,7 +624,7 @@ std::unique_ptr<Expr> ParseState::parseUnary() {
         match(TokenType::TILDE) ||
         match(TokenType::KW_MOVE) ||
         match(TokenType::KW_TRY) ||
-        march(TokenType::KW_RESUME) ||
+        match(TokenType::KW_RESUME) ||
         match(TokenType::KW_NOT) ||
         match(TokenType::BANG))
     {
