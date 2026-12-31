@@ -15,6 +15,7 @@ public:
         tempCounter_ = 0;
         symbolTypes_.clear();
         paramTypes_.clear();
+        globalTypes_.clear();
         functionReturnTypes_.clear();
         functionReturnIsRef_.clear();
         functionParamIsRef_.clear();
@@ -23,6 +24,7 @@ public:
         pointerStructTypes_.clear();
         referenceVars_.clear();
         funcPtrReturnTypes_.clear();
+        pendingGlobalInits_.clear();
 
         if(!nostd) {
         functionReturnTypes_["__panic"] = "void";
@@ -73,6 +75,7 @@ private:
     std::unordered_map<std::string, std::string> symbolElementTypes_;
     std::unordered_map<std::string, bool> referenceVars_;
     std::unordered_map<std::string, std::string> funcPtrReturnTypes_;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> structFieldFuncPtrReturnTypes_;
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
 
     std::ostringstream out_;
@@ -107,6 +110,39 @@ private:
         if (!fpRet.empty()) {
             funcPtrReturnTypes_[name] = fpRet;
         }
+    }
+
+    void recordStructFieldFuncPtrType(const std::string& structName, const std::string& fieldName, Type* type) {
+        std::string fpRet = extractFuncPtrReturnType(type);
+        if (!fpRet.empty()) {
+            structFieldFuncPtrReturnTypes_[structName][fieldName] = fpRet;
+            funcPtrReturnTypes_[fieldName] = fpRet;
+        }
+    }
+
+    std::string lookupStructFieldFuncPtrReturnType(const std::string& structType, const std::string& fieldName) const {
+        std::string resolvedStruct = resolveStructTypeName(structType);
+        if (!resolvedStruct.empty()) {
+            auto sit = structFieldFuncPtrReturnTypes_.find(resolvedStruct);
+            if (sit != structFieldFuncPtrReturnTypes_.end()) {
+                auto fit = sit->second.find(fieldName);
+                if (fit != sit->second.end()) {
+                    return fit->second;
+                }
+            }
+        }
+        auto bit = structFieldFuncPtrReturnTypes_.find(structType);
+        if (bit != structFieldFuncPtrReturnTypes_.end()) {
+            auto fit = bit->second.find(fieldName);
+            if (fit != bit->second.end()) {
+                return fit->second;
+            }
+        }
+        auto git = funcPtrReturnTypes_.find(fieldName);
+        if (git != funcPtrReturnTypes_.end()) {
+            return git->second;
+        }
+        return "i32";
     }
 
     bool isReferenceType(Type* type) const {
@@ -631,16 +667,17 @@ private:
                 }
 
                 std::string currentType = "i32";
+                std::string ownerStructType = "";
                 Expr* unwrappedBase = unwrapGroup(expr->postfix.base.get());
                 if (unwrappedBase && unwrappedBase->kind == Expr::Kind::Ident &&
                     unwrappedBase->ident && !unwrappedBase->ident->parts.empty()) {
-                    std::string baseName = unwrappedBase->ident->parts.back();
-                    if (isReferenceVar(baseName)) {
-                        currentType = getReferencePointeeType(baseName);
-                    } else if (symbolTypes_.find(baseName) != symbolTypes_.end()) {
-                        currentType = symbolTypes_[baseName];
-                    } else if (paramTypes_.find(baseName) != paramTypes_.end()) {
-                        currentType = paramTypes_[baseName];
+                    std::string bName = unwrappedBase->ident->parts.back();
+                    if (isReferenceVar(bName)) {
+                        currentType = getReferencePointeeType(bName);
+                    } else if (symbolTypes_.find(bName) != symbolTypes_.end()) {
+                        currentType = symbolTypes_[bName];
+                    } else if (paramTypes_.find(bName) != paramTypes_.end()) {
+                        currentType = paramTypes_[bName];
                     }
                 } else if (expr->postfix.base) {
                     currentType = getExprType(expr->postfix.base.get());
@@ -660,21 +697,27 @@ private:
                             }
                         } else if (i > 0) {
                             const auto& prevOp = expr->postfix.ops[i - 1];
-                            if ((prevOp.kind == Expr::PostfixOp::Kind::MemberAccess ||
-                                 prevOp.kind == Expr::PostfixOp::Kind::Arrow ||
-                                 prevOp.kind == Expr::PostfixOp::Kind::SafeArrow) &&
-                                funcPtrReturnTypes_.count(prevOp.name)) {
-                                currentType = funcPtrReturnTypes_[prevOp.name];
+                            if (prevOp.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                                prevOp.kind == Expr::PostfixOp::Kind::Arrow ||
+                                prevOp.kind == Expr::PostfixOp::Kind::SafeArrow) {
+                                currentType = lookupStructFieldFuncPtrReturnType(ownerStructType, prevOp.name);
                             }
                         }
+                        ownerStructType = resolveStructTypeName(currentType);
                     } else if (op.kind == Expr::PostfixOp::Kind::Index) {
                         currentType = getIndexElemType(baseName, currentType);
+                        ownerStructType = resolveStructTypeName(currentType);
                     } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess || 
                                op.kind == Expr::PostfixOp::Kind::Arrow || 
                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
+                        std::string resolvedStruct = resolveStructTypeName(currentType);
+                        if (resolvedStruct.empty() && !baseName.empty() && pointerStructTypes_.count(baseName)) {
+                            resolvedStruct = pointerStructTypes_[baseName];
+                        }
+                        ownerStructType = resolvedStruct;
                         std::string fieldType = "i32";
-                        if (structDefinitions_.find(currentType) != structDefinitions_.end()) {
-                            const auto& sInfo = structDefinitions_[currentType];
+                        if (structDefinitions_.find(resolvedStruct) != structDefinitions_.end()) {
+                            const auto& sInfo = structDefinitions_[resolvedStruct];
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
                                     fieldType = f.type;
@@ -1024,6 +1067,7 @@ private:
                     out_ << "    " << item.name << ": " << fieldType << "\n";
                     info.fields.push_back({item.name, fieldType, fieldElemType, index++});
                     recordFuncPtrType(item.name, var->type.get());
+                    recordStructFieldFuncPtrType(name, item.name, var->type.get());
                 }
             }
         }
@@ -2294,6 +2338,7 @@ void emitGlobalVar(VarDecl* varDecl) {
 
                 std::string currentReg = "%" + baseName;
                 std::string currentType = "i32";
+                std::string currentStructType = "";
                 std::string varReg, varType;
                 if (!baseName.empty() && isReferenceVar(baseName)) {
                     std::string targetAddr = loadReferenceTargetAddr(baseName);
@@ -2364,11 +2409,10 @@ void emitGlobalVar(VarDecl* varDecl) {
         retType = funcPtrReturnTypes_[baseName];
     } else if (i > 0) {
         const auto& prevOp = expr->postfix.ops[i - 1];
-        if ((prevOp.kind == Expr::PostfixOp::Kind::MemberAccess ||
-             prevOp.kind == Expr::PostfixOp::Kind::Arrow ||
-             prevOp.kind == Expr::PostfixOp::Kind::SafeArrow) &&
-            funcPtrReturnTypes_.count(prevOp.name)) {
-            retType = funcPtrReturnTypes_[prevOp.name];
+        if (prevOp.kind == Expr::PostfixOp::Kind::MemberAccess ||
+            prevOp.kind == Expr::PostfixOp::Kind::Arrow ||
+            prevOp.kind == Expr::PostfixOp::Kind::SafeArrow) {
+            retType = lookupStructFieldFuncPtrReturnType(currentStructType, prevOp.name);
         }
     }
 
@@ -2395,6 +2439,7 @@ void emitGlobalVar(VarDecl* varDecl) {
 
     currentReg = callRes;
     currentType = retType;
+    currentStructType = resolveStructTypeName(currentType);
                     } else if (op.kind == Expr::PostfixOp::Kind::Index) {
                         std::string indexVal = emitExpr(op.index.get());
                         std::string elemType = getIndexElemType(baseName, currentType);
@@ -2410,16 +2455,21 @@ void emitGlobalVar(VarDecl* varDecl) {
                         if (nextIsField && structDefinitions_.count(elemType)) {
                             currentReg = elemAddrRes;
                             currentType = elemType;
+                            currentStructType = elemType;
                         } else {
                             std::string loadRes = freshTemp();
                             out_ << "    " << loadRes << " = load " << elemType << " " << elemAddrRes << "\n";
                             currentReg = loadRes;
                             currentType = elemType;
+                            currentStructType = resolveStructTypeName(elemType);
                         }
                     } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
                                op.kind == Expr::PostfixOp::Kind::Arrow ||
                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
                         std::string structType = resolveStructTypeName(currentType);
+                        if (structType.empty() && !baseName.empty() && pointerStructTypes_.count(baseName)) {
+                            structType = pointerStructTypes_[baseName];
+                        }
                         if (structType.empty()) {
                             structType = currentType;
                         }
@@ -2430,11 +2480,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                             currentReg = loadedPtr;
                         }
                         currentType = structType;
-
-                        bool nextIsCall = nextOp && nextOp->kind == Expr::PostfixOp::Kind::Call;
-                        if (nextIsCall) {
-                            continue;
-                        }
+                        currentStructType = structType;
 
                         int fieldIndex = 0;
                         std::string fieldType = "i32";
