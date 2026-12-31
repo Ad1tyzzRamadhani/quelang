@@ -852,9 +852,9 @@ private:
 
         // __frame->state = 0;
         init_body->block.stmts.push_back(make_field_assign_stmt("__frame", "state", make_int_lit(0)));
-        // __frame->resume = __frame_resume_<name>_<id>;
+        // Masukkan fungsi resume ke slot pointer resume di struct frame
         init_body->block.stmts.push_back(make_field_assign_stmt("__frame", "resume", make_ident_expr(info.resume_fn_name)));
-        // __frame->destroy = __frame_destroy_<name>_<id>;
+        // Masukkan fungsi destroy ke slot pointer destroy di struct frame
         init_body->block.stmts.push_back(make_field_assign_stmt("__frame", "destroy", make_ident_expr(info.destroy_fn_name)));
 
         for (const auto& p : info.params) {
@@ -972,22 +972,29 @@ private:
 
         if (expr->kind == Expr::Kind::Resume && expr->resume_expr.expr) {
             rewrite_expr(expr->resume_expr.expr.get());
-            std::string call_name = infer_resume_callee(expr->resume_expr.expr.get());
 
-            auto call_expr = std::make_unique<Expr>();
-            call_expr->kind = Expr::Kind::Postfix;
-            call_expr->file = expr->file;
-            call_expr->line_start = expr->line_start;
-            call_expr->column_start = expr->column_start;
+            std::unordered_set<std::string> empty_vars;
+            auto target_for_arrow = clone_expr(expr->resume_expr.expr.get(), empty_vars);
+            auto target_for_arg = std::move(expr->resume_expr.expr);
 
-            call_expr->postfix.base = make_ident_expr(call_name);
+            auto indirect_call = std::make_unique<Expr>();
+            indirect_call->kind = Expr::Kind::Postfix;
+            indirect_call->file = expr->file;
+            indirect_call->line_start = expr->line_start;
+            indirect_call->column_start = expr->column_start;
+            indirect_call->postfix.base = std::move(target_for_arrow);
+
+            Expr::PostfixOp arrow_resume;
+            arrow_resume.kind = Expr::PostfixOp::Kind::Arrow;
+            arrow_resume.name = "resume";
+            indirect_call->postfix.ops.push_back(std::move(arrow_resume));
 
             Expr::PostfixOp call_op;
             call_op.kind = Expr::PostfixOp::Kind::Call;
-            call_op.args.push_back(std::move(expr->resume_expr.expr));
-            call_expr->postfix.ops.push_back(std::move(call_op));
+            call_op.args.push_back(std::move(target_for_arg));
+            indirect_call->postfix.ops.push_back(std::move(call_op));
 
-            *expr = std::move(*call_expr);
+            *expr = std::move(*indirect_call);
             return;
         }
 
