@@ -22,6 +22,7 @@ public:
         structDefinitions_.clear();
         pointerStructTypes_.clear();
         referenceVars_.clear();
+        funcPtrReturnTypes_.clear();
 
         if(!nostd) {
         functionReturnTypes_["__panic"] = "void";
@@ -71,6 +72,7 @@ private:
     std::unordered_map<std::string, std::string> paramElementTypes_;
     std::unordered_map<std::string, std::string> symbolElementTypes_;
     std::unordered_map<std::string, bool> referenceVars_;
+    std::unordered_map<std::string, std::string> funcPtrReturnTypes_;
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
 
     std::ostringstream out_;
@@ -89,6 +91,23 @@ private:
     };
 
     std::unordered_map<std::string, StructInfo> structDefinitions_;
+
+    std::string extractFuncPtrReturnType(Type* type) {
+        if (!type) return "";
+        for (auto it = type->modifiers.rbegin(); it != type->modifiers.rend(); ++it) {
+            if (it->kind == TypeModifier::Kind::FuncPtr && it->func_return) {
+                return emitType(it->func_return.get());
+            }
+        }
+        return "";
+    }
+
+    void recordFuncPtrType(const std::string& name, Type* type) {
+        std::string fpRet = extractFuncPtrReturnType(type);
+        if (!fpRet.empty()) {
+            funcPtrReturnTypes_[name] = fpRet;
+        }
+    }
 
     bool isReferenceType(Type* type) const {
         if (!type) return false;
@@ -636,6 +655,16 @@ private:
                                 currentType = "ptr";
                             } else if (functionReturnTypes_.count(baseName)) {
                                 currentType = functionReturnTypes_[baseName];
+                            } else if (funcPtrReturnTypes_.count(baseName)) {
+                                currentType = funcPtrReturnTypes_[baseName];
+                            }
+                        } else if (i > 0) {
+                            const auto& prevOp = expr->postfix.ops[i - 1];
+                            if ((prevOp.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                                 prevOp.kind == Expr::PostfixOp::Kind::Arrow ||
+                                 prevOp.kind == Expr::PostfixOp::Kind::SafeArrow) &&
+                                funcPtrReturnTypes_.count(prevOp.name)) {
+                                currentType = funcPtrReturnTypes_[prevOp.name];
                             }
                         }
                     } else if (op.kind == Expr::PostfixOp::Kind::Index) {
@@ -931,6 +960,7 @@ private:
             scopes_.back()[p.name] = "%" + p.name;
             scopeTypes_.back()[p.name] = pType;
             recordPointerStructType(p.name, p.type.get());
+            recordFuncPtrType(p.name, p.type.get());
             out_ << pType  << " " + p.name;
             if (i + 1 < func->params.size()) out_ << ", ";
         }
@@ -993,6 +1023,7 @@ private:
                 for (const auto& item : var->items) {
                     out_ << "    " << item.name << ": " << fieldType << "\n";
                     info.fields.push_back({item.name, fieldType, fieldElemType, index++});
+                    recordFuncPtrType(item.name, var->type.get());
                 }
             }
         }
@@ -1064,6 +1095,7 @@ void emitGlobalVar(VarDecl* varDecl) {
 
         std::string t = emitType(varDecl->type.get());
         globalTypes_[item.name] = t;
+        recordFuncPtrType(item.name, varDecl->type.get());
 
         std::string initStr = "";
         std::string litStr;
@@ -1115,6 +1147,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                     bool isRef = isReferenceType(stmt->var_decl.type.get());
                     referenceVars_[item.name] = isRef;
                     recordPointerStructType(item.name, stmt->var_decl.type.get());
+                    recordFuncPtrType(item.name, stmt->var_decl.type.get());
 
                     std::string reg = "%" + item.name + "_" + std::to_string(tempCounter_++);
                     if (!scopes_.empty()) {
@@ -2327,6 +2360,16 @@ void emitGlobalVar(VarDecl* varDecl) {
     std::string retType = "i32";
     if (isDirectCall) {
         retType = functionReturnTypes_[baseName];
+    } else if (i == 0 && !baseName.empty() && funcPtrReturnTypes_.count(baseName)) {
+        retType = funcPtrReturnTypes_[baseName];
+    } else if (i > 0) {
+        const auto& prevOp = expr->postfix.ops[i - 1];
+        if ((prevOp.kind == Expr::PostfixOp::Kind::MemberAccess ||
+             prevOp.kind == Expr::PostfixOp::Kind::Arrow ||
+             prevOp.kind == Expr::PostfixOp::Kind::SafeArrow) &&
+            funcPtrReturnTypes_.count(prevOp.name)) {
+            retType = funcPtrReturnTypes_[prevOp.name];
+        }
     }
 
     std::string callRes = freshTemp();
