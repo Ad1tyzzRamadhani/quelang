@@ -26,6 +26,7 @@
 #include "lowering/phase4_exception.cpp"
 #include "lowering/lowering_engine.cpp"
 #include "codegen.cpp"
+#include "meta.cpp"
 
 namespace fs = std::filesystem;
 
@@ -199,7 +200,8 @@ int main(int argc, char* argv[]) {
                 printUsage(argv[0]);
                 return 0;
             } else if (arg == "version") {
-                std::cerr << " current compiler version : 0.4.2a Experimental\n";
+                std::cerr << " Current compiler version : " + version + " \n";
+                std::cerr << " Last Update " + lastupdate + " \n";
                 return 0;
             } else if (arg == "-warning") {
                 show_warnings = true;
