@@ -24,6 +24,8 @@ public:
         pointerStructTypes_.clear();
         referenceVars_.clear();
         funcPtrReturnTypes_.clear();
+        structFieldFuncPtrReturnTypes_.clear();
+        structFieldPointeeTypes_.clear();
         pendingGlobalInits_.clear();
 
         if(!nostd) {
@@ -76,6 +78,7 @@ private:
     std::unordered_map<std::string, bool> referenceVars_;
     std::unordered_map<std::string, std::string> funcPtrReturnTypes_;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> structFieldFuncPtrReturnTypes_;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> structFieldPointeeTypes_;
     std::vector<std::pair<std::string, Expr*>> pendingGlobalInits_;
 
     std::ostringstream out_;
@@ -780,18 +783,64 @@ private:
 
         if (e->kind == Expr::Kind::Postfix && e->postfix.base) {
             Expr* b = unwrapGroup(e->postfix.base.get());
+            std::string baseName;
+            std::string curStruct;
+
             if (b && b->kind == Expr::Kind::Ident && b->ident && !b->ident->parts.empty()) {
-                std::string baseName = b->ident->parts.back();
-                for (const auto& op : e->postfix.ops) {
-                    if (op.kind == Expr::PostfixOp::Kind::Index) {
-                        if (symbolElementTypes_.count(baseName) && structDefinitions_.count(symbolElementTypes_.at(baseName))) {
-                            return symbolElementTypes_.at(baseName);
+                baseName = b->ident->parts.back();
+                curStruct = resolveStructTypeName(baseName);
+                if (curStruct.empty() && pointerStructTypes_.count(baseName)) {
+                    curStruct = pointerStructTypes_.at(baseName);
+                }
+            } else if (b) {
+                std::string bType = const_cast<QuelangToCruCodegen*>(this)->getExprType(b);
+                curStruct = resolveStructTypeName(bType);
+            }
+
+            for (size_t i = 0; i < e->postfix.ops.size(); ++i) {
+                const auto& op = e->postfix.ops[i];
+                bool isLast = (i + 1 == e->postfix.ops.size());
+
+                if (op.kind == Expr::PostfixOp::Kind::Index) {
+                    if (isLast) {
+                        if (!baseName.empty()) {
+                            if (symbolElementTypes_.count(baseName) && structDefinitions_.count(symbolElementTypes_.at(baseName))) {
+                                return symbolElementTypes_.at(baseName);
+                            }
+                            if (paramElementTypes_.count(baseName) && structDefinitions_.count(paramElementTypes_.at(baseName))) {
+                                return paramElementTypes_.at(baseName);
+                            }
+                            if (pointerStructTypes_.count(baseName)) {
+                                return pointerStructTypes_.at(baseName);
+                            }
                         }
-                        if (paramElementTypes_.count(baseName) && structDefinitions_.count(paramElementTypes_.at(baseName))) {
-                            return paramElementTypes_.at(baseName);
+                        if (!curStruct.empty() && structDefinitions_.count(curStruct)) {
+                            return curStruct;
                         }
-                        if (pointerStructTypes_.count(baseName)) {
-                            return pointerStructTypes_.at(baseName);
+                    }
+                } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
+                           op.kind == Expr::PostfixOp::Kind::Arrow ||
+                           op.kind == Expr::PostfixOp::Kind::SafeArrow) {
+                    if (!curStruct.empty()) {
+                        auto sfIt = structFieldPointeeTypes_.find(curStruct);
+                        if (sfIt != structFieldPointeeTypes_.end()) {
+                            auto fIt = sfIt->second.find(op.name);
+                            if (fIt != sfIt->second.end() && structDefinitions_.count(fIt->second)) {
+                                if (isLast) return fIt->second;
+                                curStruct = fIt->second;
+                                continue;
+                            }
+                        }
+                        if (structDefinitions_.count(curStruct)) {
+                            for (const auto& f : structDefinitions_.at(curStruct).fields) {
+                                if (f.name == op.name) {
+                                    if (isLast && structDefinitions_.count(f.elementType)) {
+                                        return f.elementType;
+                                    }
+                                    curStruct = structDefinitions_.count(f.type) ? f.type : f.elementType;
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -1068,6 +1117,9 @@ private:
                     info.fields.push_back({item.name, fieldType, fieldElemType, index++});
                     recordFuncPtrType(item.name, var->type.get());
                     recordStructFieldFuncPtrType(name, item.name, var->type.get());
+                    if (!fieldElemType.empty()) {
+                        structFieldPointeeTypes_[name][item.name] = fieldElemType;
+                    }
                 }
             }
         }
@@ -2291,6 +2343,10 @@ void emitGlobalVar(VarDecl* varDecl) {
 
                 switch (expr->unary.op) {
                     case UnaryOp::Deref: {
+                        std::string pStruct = resolvePointeeStructType(expr->unary.expr.get());
+                        if (!pStruct.empty() && structDefinitions_.count(pStruct)) {
+                            return operandVal;
+                        }
                         std::string loadType = getPointeeType(expr->unary.expr.get());
                         if (structDefinitions_.count(loadType)) {
                             return operandVal;
@@ -2496,7 +2552,7 @@ void emitGlobalVar(VarDecl* varDecl) {
                         int fieldIndex = 0;
                         std::string fieldType = "i32";
                         if (!structType.empty() && structDefinitions_.count(structType)) {
-                            const auto& sInfo = structDefinitions_[structType];
+                            const auto& sInfo = structDefinitions_.at(structType);
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
                                     fieldIndex = f.index;
