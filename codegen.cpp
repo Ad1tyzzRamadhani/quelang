@@ -2376,6 +2376,11 @@ void emitGlobalVar(VarDecl* varDecl) {
                     currentType = getExprType(unwrappedBase);
                 }
 
+                currentStructType = resolveStructTypeName(currentType);
+                if (currentStructType.empty() && !baseName.empty() && pointerStructTypes_.count(baseName)) {
+                    currentStructType = pointerStructTypes_[baseName];
+                }
+
                 if (currentType == "ptr" && !expr->postfix.ops.empty() &&
                     expr->postfix.ops[0].kind == Expr::PostfixOp::Kind::Index) {
                     std::string loadedPtr = freshTemp();
@@ -2466,25 +2471,31 @@ void emitGlobalVar(VarDecl* varDecl) {
                     } else if (op.kind == Expr::PostfixOp::Kind::MemberAccess ||
                                op.kind == Expr::PostfixOp::Kind::Arrow ||
                                op.kind == Expr::PostfixOp::Kind::SafeArrow) {
-                        std::string structType = resolveStructTypeName(currentType);
+                        std::string structType = currentStructType;
+                        if (structType.empty()) {
+                            structType = resolveStructTypeName(currentType);
+                        }
                         if (structType.empty() && !baseName.empty() && pointerStructTypes_.count(baseName)) {
                             structType = pointerStructTypes_[baseName];
                         }
-                        if (structType.empty()) {
+                        if (structType.empty() && structDefinitions_.count(currentType)) {
                             structType = currentType;
                         }
 
-                        if (currentType == "ptr" && !structType.empty() && structDefinitions_.count(structType)) {
-                            std::string loadedPtr = freshTemp();
-                            out_ << "    " << loadedPtr << " = load ptr " << currentReg << "\n";
-                            currentReg = loadedPtr;
+                        if (!structType.empty() && structDefinitions_.count(structType) &&
+                            (op.kind == Expr::PostfixOp::Kind::Arrow || op.kind == Expr::PostfixOp::Kind::SafeArrow)) {
+                            // Jika currentReg masih berupa alloca ptr (misal stackReg parameter), load pointer-nya dulu
+                            std::string vReg, vType;
+                            if (!baseName.empty() && i == 0 && lookupVar(baseName, vReg, vType) && currentReg == vReg && vType == "ptr") {
+                                std::string loadedPtr = freshTemp();
+                                out_ << "    " << loadedPtr << " = load ptr " << currentReg << "\n";
+                                currentReg = loadedPtr;
+                            }
                         }
-                        currentType = structType;
-                        currentStructType = structType;
 
                         int fieldIndex = 0;
                         std::string fieldType = "i32";
-                        if (structDefinitions_.count(structType)) {
+                        if (!structType.empty() && structDefinitions_.count(structType)) {
                             const auto& sInfo = structDefinitions_[structType];
                             for (const auto& f : sInfo.fields) {
                                 if (f.name == op.name) {
@@ -2498,14 +2509,16 @@ void emitGlobalVar(VarDecl* varDecl) {
                         std::string fieldAddrRes = freshTemp();
                         out_ << "    " << fieldAddrRes << " = field addr " << structType << ", " << currentReg << ", " << fieldIndex << "\n";
 
-                        if (fieldType.rfind("[", 0) == 0) {
+                        if (fieldType.rfind("[", 0) == 0 || structDefinitions_.count(fieldType) > 0) {
                             currentReg = fieldAddrRes;
                             currentType = fieldType;
+                            currentStructType = resolveStructTypeName(fieldType);
                         } else {
                             std::string loadRes = freshTemp();
                             out_ << "    " << loadRes << " = load " << fieldType << " " << fieldAddrRes << "\n";
                             currentReg = loadRes;
                             currentType = fieldType;
+                            currentStructType = resolveStructTypeName(fieldType);
                         }
                     }
                 }
