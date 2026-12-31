@@ -313,6 +313,14 @@ private:
         return e;
     }
 
+    static std::unique_ptr<Expr> make_addr_of_expr(std::unique_ptr<Expr> target) {
+        auto u = std::make_unique<Expr>();
+        u->kind = Expr::Kind::Unary;
+        u->unary.op = UnaryOp::Ref;
+        u->unary.expr = std::move(target);
+        return u;
+    }
+
     static std::unique_ptr<Stmt> make_field_assign_stmt(
         const std::string& obj_name,
         const std::string& field_name,
@@ -783,9 +791,31 @@ private:
         sdef->name = std::make_unique<QualifiedName>();
         sdef->name->parts = {info.local_frame_name};
 
-        // Inherit dari frame dasar
-        sdef->base = std::make_unique<QualifiedName>();
-        sdef->base->parts = {info.base_frame_name};
+        // Sertakan field dasar frame (state, resume, destroy) secara eksplisit agar layout field konsisten
+        auto state_decl = std::make_unique<VarDecl>();
+        state_decl->type = make_int_type();
+        VarDecl::Item st_item;
+        st_item.name = "state";
+        state_decl->items.push_back(std::move(st_item));
+        sdef->members.push_back(std::move(state_decl));
+
+        std::vector<std::unique_ptr<Type>> resume_params;
+        resume_params.push_back(make_ptr_type("frame"));
+        auto resume_decl = std::make_unique<VarDecl>();
+        resume_decl->type = make_func_ptr_type(make_bool_type(), std::move(resume_params));
+        VarDecl::Item r_item;
+        r_item.name = "resume";
+        resume_decl->items.push_back(std::move(r_item));
+        sdef->members.push_back(std::move(resume_decl));
+
+        std::vector<std::unique_ptr<Type>> destroy_params;
+        destroy_params.push_back(make_ptr_type("frame"));
+        auto destroy_decl = std::make_unique<VarDecl>();
+        destroy_decl->type = make_func_ptr_type(make_void_type(), std::move(destroy_params));
+        VarDecl::Item d_item;
+        d_item.name = "destroy";
+        destroy_decl->items.push_back(std::move(d_item));
+        sdef->members.push_back(std::move(destroy_decl));
 
         for (const auto& p : info.params) {
             auto p_decl = std::make_unique<VarDecl>();
@@ -837,7 +867,7 @@ private:
         auto init_body = std::make_unique<Stmt>();
         init_body->kind = Stmt::Kind::Block;
 
-        // __frame* __frame = __qalloc(256);
+        // __frame_<name>_<id>* __frame = __qalloc(256);
         std::vector<std::unique_ptr<Expr>> alloc_args;
         alloc_args.push_back(make_int_lit(256));
 
@@ -852,10 +882,13 @@ private:
 
         // __frame->state = 0;
         init_body->block.stmts.push_back(make_field_assign_stmt("__frame", "state", make_int_lit(0)));
-        // Masukkan fungsi resume ke slot pointer resume di struct frame
-        init_body->block.stmts.push_back(make_field_assign_stmt("__frame", "resume", make_ident_expr(info.resume_fn_name)));
-        // Masukkan fungsi destroy ke slot pointer destroy di struct frame
-        init_body->block.stmts.push_back(make_field_assign_stmt("__frame", "destroy", make_ident_expr(info.destroy_fn_name)));
+        // Masukkan alamat fungsi resume & destroy ke slot pointer di struct frame
+        init_body->block.stmts.push_back(
+            make_field_assign_stmt("__frame", "resume", make_addr_of_expr(make_ident_expr(info.resume_fn_name)))
+        );
+        init_body->block.stmts.push_back(
+            make_field_assign_stmt("__frame", "destroy", make_addr_of_expr(make_ident_expr(info.destroy_fn_name)))
+        );
 
         for (const auto& p : info.params) {
             init_body->block.stmts.push_back(make_field_assign_stmt("__frame", p.name, make_ident_expr(p.name)));
@@ -867,7 +900,7 @@ private:
     }
 
     void generate_resume_and_destroy_to(std::vector<std::unique_ptr<Node>>& out_decls, const CoroInfo& info, Function* orig_fn) {
-        // 1. void __frame_destroy_<name>_<id>(frame* __coro)
+        // 1. void __frame_destroy_<name>_<id>(__frame_<name>_<id>* __coro)
         auto destroy_fn = std::make_unique<Function>();
         destroy_fn->name = std::make_unique<QualifiedName>();
         destroy_fn->name->parts = {info.destroy_fn_name};
@@ -876,7 +909,7 @@ private:
 
         Function::Param d_param;
         d_param.name = "__coro";
-        d_param.type = make_ptr_type(info.base_frame_name);
+        d_param.type = make_ptr_type(info.local_frame_name);
         destroy_fn->params.push_back(std::move(d_param));
 
         auto destroy_body = std::make_unique<Stmt>();
@@ -888,7 +921,7 @@ private:
         destroy_fn->body = std::move(destroy_body);
         out_decls.push_back(std::move(destroy_fn));
 
-        // 2. bool __frame_resume_<name>_<id>(frame* __coro)
+        // 2. bool __frame_resume_<name>_<id>(__frame_<name>_<id>* __coro)
         auto resume_fn = std::make_unique<Function>();
         resume_fn->name = std::make_unique<QualifiedName>();
         resume_fn->name->parts = {info.resume_fn_name};
@@ -897,7 +930,7 @@ private:
 
         Function::Param self_param;
         self_param.name = "__coro";
-        self_param.type = make_ptr_type(info.base_frame_name);
+        self_param.type = make_ptr_type(info.local_frame_name);
         resume_fn->params.push_back(std::move(self_param));
 
         auto resume_body = std::make_unique<Stmt>();
