@@ -199,7 +199,7 @@ int main(int argc, char* argv[]) {
                 printUsage(argv[0]);
                 return 0;
             } else if (arg == "version") {
-                std::cerr << " current compiler version : 0.4.1 Experimental\n";
+                std::cerr << " current compiler version : 0.4.2 Experimental\n";
                 return 0;
             } else if (arg == "-warning") {
                 show_warnings = true;
