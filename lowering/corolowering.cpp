@@ -119,16 +119,20 @@ private:
         base_frame->members.push_back(std::move(state_decl));
 
         // bool (*resume)(frame*);
+        std::vector<std::unique_ptr<Type>> resume_params;
+        resume_params.push_back(make_ptr_type("frame"));
         auto resume_decl = std::make_unique<VarDecl>();
-        resume_decl->type = make_func_ptr_type(make_bool_type(), {make_ptr_type("frame")});
+        resume_decl->type = make_func_ptr_type(make_bool_type(), std::move(resume_params));
         VarDecl::Item r_item;
         r_item.name = "resume";
         resume_decl->items.push_back(std::move(r_item));
         base_frame->members.push_back(std::move(resume_decl));
 
         // void (*destroy)(frame*);
+        std::vector<std::unique_ptr<Type>> destroy_params;
+        destroy_params.push_back(make_ptr_type("frame"));
         auto destroy_decl = std::make_unique<VarDecl>();
-        destroy_decl->type = make_func_ptr_type(make_void_type(), {make_ptr_type("frame")});
+        destroy_decl->type = make_func_ptr_type(make_void_type(), std::move(destroy_params));
         VarDecl::Item d_item;
         d_item.name = "destroy";
         destroy_decl->items.push_back(std::move(d_item));
