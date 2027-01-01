@@ -132,6 +132,13 @@ private:
         std::string s;
         while (std::isalnum((unsigned char)peek()) || peek()=='_')
             s += advance();
+        
+        if (s == "__ARCH" && peek() == '!') {
+            advance(); // consume '!'
+            std::string archVal = native_target.empty() ? "unknown" : native_target;
+            emit(TokenType::STRING, archVal, l, c);
+            return;
+        }
 
         auto it = keyword_map.find(s);
         if (it != keyword_map.end())
