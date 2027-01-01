@@ -207,6 +207,8 @@ int main(int argc, char* argv[]) {
                 show_warnings = true;
             } else if (arg == "-nostd") {
                 nostd = true;
+            } else if (arg == "env") {
+                std::cerr << native_target << "\n";
             } else if (arg == "--comdbg") {
                 comdbg = true;
             } else if (arg == "-globalib") {
