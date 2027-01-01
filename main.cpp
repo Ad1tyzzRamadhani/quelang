@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "meta.cpp"
 #include "directivelinker.cpp"
 #include "lexer.cpp"
 #include "ast.hpp"
@@ -26,7 +27,6 @@
 #include "lowering/phase4_exception.cpp"
 #include "lowering/lowering_engine.cpp"
 #include "codegen.cpp"
-#include "meta.cpp"
 
 namespace fs = std::filesystem;
 
